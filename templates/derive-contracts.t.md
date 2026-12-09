@@ -21,6 +21,29 @@ Initialization zeroes the complete destination before configuration and validate
 
 <!-- {/podInitializeZeroingContract} -->
 
+<!-- {@podContainerRecognitionRule} -->
+
+The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `Vec`, or `Option`, a path through the resolved `pinapod` dependency (including `pinapod::pod::`), or a `pina::` re-export. Every other type is treated as a fixed inline type and must implement `ZcField`.
+
+Because recognition matches path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`Vec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
+
+<!-- {/podContainerRecognitionRule} -->
+
+<!-- {@podDeriveStructOptions} -->
+
+- `compact` — generate a compact layout with a fixed header and packed dynamic tails. Without it, the schema uses a fixed layout of `Type::SIZE` bytes.
+- `no_inherent` — suppress inherent schema helper methods so an enclosing framework can expose account-aware methods with the same names while keeping all `PinaPodFixed` / `PinaPodCompact` trait implementations. Structs only.
+- `crate = path::to::pinapod` — override the resolved `pinapod` crate path when re-exporting `PinaPod` through another crate.
+
+<!-- {/podDeriveStructOptions} -->
+
+<!-- {@podDeriveFieldOptions} -->
+
+- `skip_accessor` — keep the field in storage and validation, but generate no convenience accessor method.
+- `skip_patch` — keep the field in compact storage and validation, but omit it from the generated patch builder. Frameworks use this for metadata such as account discriminators that application code must not overwrite.
+
+<!-- {/podDeriveFieldOptions} -->
+
 <!-- {@podPinaUpdateResizableAccount} -->
 
 ```rust

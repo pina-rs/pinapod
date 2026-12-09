@@ -1,10 +1,10 @@
-# Compact accounts
+# Compact Accounts
 
-Use a compact account when its allocation must follow active string and vector data. The schema still sets hard capacities. The account stores a fixed header and only the active tail bytes.
+Use a compact schema when an account's allocation should grow and shrink with active string and vector data. The schema still declares hard upper bounds, while the account stores a fixed header followed only by active tail bytes.
 
 ## Declare the schema
 
-Add `#[pinapod(compact)]`. Put fixed fields before dynamic tails.
+Add `#[pinapod(compact)]` and place fixed inline fields before dynamic tails:
 
 ```rust
 use pinapod::PinaPod;
@@ -23,7 +23,18 @@ struct Journal {
 }
 ```
 
-`Journal` has three independent dynamic tails. Changing `entries` moves `note` and `labels` as needed. It does not reserve 1,024 entries, 128 note bytes, or 32 labels in every account.
+`Journal` has three independent dynamic tails (`entries`, `note`, and `labels`). Updating `entries` shifts `note` and `labels` cleanly in place instead of reserving 1,024 entries, 128 note bytes, and 32 labels in every account.
+
+Compact structs also support const-generic tail capacities:
+
+```rust
+#[derive(PinaPod)]
+#[pinapod(compact)]
+struct Parameterized<const NOTE_CAP: usize, const TAG_CAP: usize> {
+	note: pinapod::String<NOTE_CAP>,
+	tags: pinapod::Vec<[u8; 4], TAG_CAP>,
+}
+```
 
 The derive accepts these compact field forms:
 
@@ -38,27 +49,20 @@ The derive accepts these compact field forms:
 
 <!-- {/podCompactFieldGrammar} -->
 
-`PodString<N, PFX>` and `PodVec<T, N, PFX>` are the explicit-prefix versions of the string and vector forms. `PFX` must be the const value `1`, `2`, `4`, or `8`.
+`PodString<N, PFX>` and `PodVec<T, N, PFX>` provide explicit prefix widths (`PFX` in `1`, `2`, `4`, or `8`). Deeper dynamic nesting — such as `Option<Vec<String<M>, N>>`, `Vec<Vec<T, M>, N>`, or a compact schema as a vector element — is rejected at compile time with an error listing the accepted forms.
 
-Other dynamic nesting is not part of the v0.2 compact format. For example, `Option<Vec<String<M>, N>>`, `Vec<Vec<T, M>, N>`, and a compact schema used as a vector element are rejected. The derive error lists the accepted forms and points at the unsupported field.
+## Why dynamic nesting stops at one tail level
 
-## Why dynamic nesting stops here
+Because a compact tail reserves no slot for its maximum payload, indexing element `k` of a `Vec<Vec<T, M>, N>` would depend on the active lengths of elements `0..k`, requiring either a linear scan or an extra wire offset table. Updates would also have to relocate nested tails and outer tails together while keeping Rust, TypeScript, and Dart clients byte-identical.
 
-A compact tail has no reserved slot for its maximum payload. With a `Vec<Vec<T, M>, N>`, the address of element five depends on the active lengths of elements zero through four. Direct indexing then requires either a scan or an additional offset table in the wire format.
+PinaPod keeps every tail computable in one bounded step:
 
-Updates have the same problem in reverse. Changing one nested value can move every later nested value and every later account tail. The implementation must validate all old and new ranges before the first move. Rust, TypeScript, and Dart also need to agree on the exact offset-table or scan rules.
-
-Version 0.2 supports the combinations that have one bounded calculation per tail. `Vec<String<M>, N>` fits because each active string occupies one fixed `PodString<M>` slot. A later release can add recursive packing with a separate wire-format decision and cross-language fixtures.
-
-## Understand `Vec<String<M>, N>`
-
-The outer vector packs only active elements into the tail. Each active string is a fixed `PodString<M>` representation, so it occupies `1 + M` bytes with the default prefix. Individual strings can have different logical lengths.
-
-This is a fixed-footprint element format, not a recursively packed string table. It provides constant-time element indexing and uses the same string validator as a fixed account. See [Pod containers and prefixes](./containers.md) for the byte cost.
+- `Vec<String<M>, N>` packs only active elements into the tail, while each active string occupies a fixed `PodString<M>` slot (`1 + M` bytes with the default prefix).
+- Element indexing stays O(1) and reuses `PodString`'s validator directly.
 
 ## Read active and allocated lengths
 
-`read_prefix` validates the compact value and returns the generated borrowed reader. The reader distinguishes encoded data from the physical slice:
+`read_prefix` checks physical storage bounds and validates the header and all tails before returning a borrowed `JournalRef`:
 
 ```rust
 let journal = Journal::read_prefix(account_data)?;
@@ -75,13 +79,17 @@ let note = journal.note();
 # Ok::<(), pinapod::PinaPodError>(())
 ```
 
-`encoded_len` is the header plus active tails. `storage_len` is the complete supplied allocation. `spare_capacity` is the difference.
+- `encoded_len()` is the header plus active tail bytes.
+- `storage_len()` is the full supplied slice length.
+- `spare_capacity()` is `storage_len() - encoded_len()`.
 
-`PinaPodCompact` enforces the physical allocation contract. The storage length must be between `Journal::MIN_SIZE` and `Journal::MAX_SIZE`, inclusive, and growth beyond `MIN_SIZE` must be a multiple of `Journal::TAIL_ALIGNMENT`. `read_prefix` checks this contract before it validates the active value at the start of the allocation. A framework can add account-specific rules, but it cannot bypass the schema bounds or granularity.
+`PinaPodCompact` enforces the physical allocation contract: `storage_len` must fall within `MIN_SIZE..=MAX_SIZE`, and any bytes beyond `MIN_SIZE` must be a multiple of `TAIL_ALIGNMENT`. `read_prefix` verifies this before inspecting any field.
+
+Like fixed companions, generated `*Ref` views conditionally implement `PartialEq`, `Eq`, `Hash`, `Debug`, and `to_native()`.
 
 ## Describe one atomic update
 
-The derive generates `JournalPatch`. A new patch keeps every field unchanged until a builder method sets it.
+The derive generates `JournalPatch`. A fresh patch leaves every field unchanged until a builder method sets it:
 
 ```rust
 let patch = JournalPatch::new()
@@ -91,34 +99,52 @@ let patch = JournalPatch::new()
 	.note(Some("Updated"));
 ```
 
-Fixed fields use their field name. An inline `Option<T>` accepts the native option, so `.checkpoint(Some(13_u64))` sets a value and `.checkpoint(None)` clears it. The same builder accepts `PodOption<T::Pod>` when a custom fixed type needs its stored representation supplied directly. A vector tail uses `replace_` because the slice replaces the complete active vector. An optional string accepts `Option<&str>`. `None` sets the field to absent, while omitting the builder call keeps the current value.
+- Fixed inline fields use their field name.
+- Inline `Option<T>` accepts `Option<T>` directly (`.checkpoint(Some(13_u64))` or `.checkpoint(None)`), as well as `PodOption<T::Pod>` for custom fixed types.
+- Vector tails use `replace_<field>` and borrow a slice of mapped pod elements (`&[PodU64]` for `Vec<u64, N>`), avoiding any hidden heap allocation in `no_std`.
+- Optional strings accept `Option<&str>`: `None` clears the field, while omitting the call keeps the existing value.
 
-A vector replacement borrows the mapped element representation. For `Vec<u64, N>`, `entries` is a slice of `PodU64`. Convert native values with `PodU64::from` or `.into()` before building the patch. This contract avoids a hidden allocation in a `no_std` program.
+The patch borrows only caller inputs — never account data — and keeps header prefixes, tail offsets, and staged edit state private.
 
-The patch borrows strings and element slices. It does not expose header prefixes, tail offsets, raw pointers, or staged edit state.
+## Apply updates in one or two phases
 
-## Calculate a resize before changing bytes
+### Single-pass fast path (`try_update_or_len`)
 
-Call `updated_len` while the old account data is borrowed. The method validates the current value and every patch input. It returns the required encoded length without changing `account_data`.
+When an update may already fit inside the current allocation (in-place edits or shrinks), call `try_update_or_len`. It validates the existing bytes, checks all patch inputs, and commits in a single pass when the result fits — returning `Ok(Ok(new_len))`. If the buffer must grow first, it leaves `account_data` untouched and returns `Ok(Err(required_len))`:
 
 ```rust
-let required_len = Journal::updated_len(account_data, &patch)?;
+match Journal::try_update_or_len(account_data, &patch)? {
+	Ok(encoded_len) => {
+		// Updated in place; shrink account to `encoded_len` if desired.
+	}
+	Err(required_len) => {
+		// Release the borrow, grow the account to `required_len`, then apply `patch`.
+	}
+}
+# Ok::<(), pinapod::PinaPodError>(())
 ```
 
-Release the account-data borrow before reallocating. Grow the account when `required_len` exceeds the current allocation. After the resize, borrow the data again and apply the same patch:
+### Explicit two-phase resize (`updated_len` + `update`)
+
+Because Solana cannot reallocate an account while its data is borrowed, you can also plan and apply in two explicit phases:
 
 ```rust
+// Phase 1: borrow immutably and compute the exact target size without mutating.
+let required_len = Journal::updated_len(account_data, &patch)?;
+
+// Drop the borrow and reallocate the account if `required_len > current_len`.
+
+// Phase 2: borrow mutably and apply the same patch.
 let encoded_len = Journal::update(resized_account_data, &patch)?;
 assert_eq!(encoded_len, required_len);
+# Ok::<(), pinapod::PinaPodError>(())
 ```
 
-`update` repeats the preflight against the current slice, then applies the complete patch. If preflight fails, the destination is unchanged. If the new value is shorter, `update` zeros the old encoded suffix. After the mutable borrow ends, the account framework can shrink the allocation to `encoded_len`.
-
-This two-phase API exists because Solana cannot reallocate account data while a borrow of that data remains active.
+If preflight fails, the destination bytes remain untouched. If the new value is shorter than before, `update` zeroes the vacated encoded suffix before returning `encoded_len`.
 
 ## Initialize new storage
 
-Use the generated `initialize` method for a new compact allocation:
+Use `initialize` (or `initialize_zeroed` for freshly zeroed allocations) with a patch that sets every required field:
 
 ```rust
 let labels = [
@@ -134,6 +160,7 @@ let patch = JournalPatch::new()
 	.replace_labels(&labels);
 
 let encoded_len = Journal::initialize(account_data, &patch)?;
+# Ok::<(), pinapod::PinaPodError>(())
 ```
 
 <!-- {=podInitializeZeroingContract} -->
@@ -142,11 +169,11 @@ Initialization zeroes the complete destination before configuration and validate
 
 <!-- {/podInitializeZeroingContract} -->
 
-Set every field whose all-zero representation is not valid. A nonzero enum discriminant is the common example.
+Always set fields whose all-zero byte pattern is invalid, such as an enum whose discriminants start at `1`.
 
 ## Let Pina manage the resize lifecycle
 
-Pina wraps `updated_len`, reallocation, and `update` in one builder:
+In a Pina program, `UpdateResizableAccount` wraps borrowing, `try_update_or_len` / `updated_len`, rent-adjusted reallocation, and `update` in one builder:
 
 <!-- {=podPinaUpdateResizableAccount} -->
 
@@ -167,4 +194,4 @@ The field is named `rent_account`, matching Pina's other reallocation builders.
 
 <!-- {/podPinaUpdateResizableAccount} -->
 
-The builder drops each account-data guard before it reallocates and parses the resized bytes again before applying the patch.
+The builder drops each account-data guard before reallocating and re-borrows the resized slice before committing the patch.

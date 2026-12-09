@@ -18,9 +18,6 @@
 //! an offset that its own alignment would forbid for the native type. The containers
 //! expose `as_str` and `as_slice`, while the numeric and float pods expose `get` and
 //! `set` to cross the unaligned boundary.
-//!
-//! <!-- {=podMdtManagedDocNote|trim|linePrefix:"//! ":true} -->
-//! This section is synchronized by `mdt` and expands from `api-docs.t.md`. Edit the provider, then run `devenv shell docs:sync`.<!-- {/podMdtManagedDocNote} -->
 
 mod bool;
 #[cfg(feature = "floats")]

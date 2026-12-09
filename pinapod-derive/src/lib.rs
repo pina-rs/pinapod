@@ -1,16 +1,17 @@
 //! Derive macros for `pinapod`.
 //!
-//! This crate provides `#[derive(PinaPod)]`, which generates the alignment-one storage
-//! companion, the reader, and the writer for a schema. Use it through the `pinapod`
-//! crate; the derive is re-exported there and expands paths against the dependency that
-//! is actually in scope.
+//! <!-- {=pinapodDeriveIntro|trim|linePrefix:"//! ":true} -->
+//! `pinapod-derive` implements `#[derive(PinaPod)]`, generating alignment-one zero-copy representations, validated readers, field-attributed diagnostics, value traits (`PartialEq`, `Eq`, `Hash`, `Debug`), `to_native()` materialization, and atomic compact patches for Rust structs and enums.
+//!
+//! Depend on [`pinapod`](https://crates.io/crates/pinapod), which re-exports the derive macro alongside its runtime traits and keeps both crates locked to the exact same version.<!-- {/pinapodDeriveIntro} -->
 //!
 //! # Layouts
 //!
 //! A derive without arguments generates a fixed schema whose size is known at compile
 //! time. `#[pinapod(compact)]` generates a compact schema instead: fixed fields stay in a
 //! header while string and vector payloads move to dynamic tails, so the allocation
-//! tracks active data.
+//! tracks active data. Compact enums (`#[pinapod(compact)] #[repr(u8..=u64)]`) pack
+//! variant payloads directly after the discriminant tag.
 //!
 //! ```ignore
 //! use pinapod::PinaPod;
@@ -31,17 +32,13 @@
 //!
 //! # Container fields
 //!
-//! A field is treated as a dynamic container when it is spelled `String<..>`, `Vec<..>`,
-//! or `Option<..>` as a single unqualified segment, or when the segment before the name
-//! is literally `pinapod`, `pinapod::pod`, or a `pina` re-export. Every other type must
-//! provide its own `ZcField` mapping.
+//! <!-- {=podContainerRecognitionRule|trim|linePrefix:"//! ":true} -->
+//! The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `Vec`, or `Option`, a path through the resolved `pinapod` dependency (including `pinapod::pod::`), or a `pina::` re-export. Every other type is treated as a fixed inline type and must implement `ZcField`.
 //!
-//! The check compares path segments, so a module of yours that is itself named `pinapod`
-//! or `pina` is read as the `PinaPod` containers rather than as your types. Avoid module
-//! names that shadow the dependency, or spell such a field through an unambiguous path.
-//! A type name alone never grants a built-in representation.
+//! Because recognition matches path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`Vec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.<!-- {/podContainerRecognitionRule} -->
 //!
-//! Prefix width belongs in the field type, not in an attribute:
+//! <!-- {=podPrefixAttributeRejection|trim|linePrefix:"//! ":true} -->
+//! The derive rejects `#[pinapod(prefix = u16)]`. Prefix width belongs in the field type, so the declaration shows the exact wire representation and preserves the width through nested fields.<!-- {/podPrefixAttributeRejection} -->
 //!
 //! ```ignore
 //! use pinapod::PinaPod;
@@ -86,45 +83,33 @@ mod type_map;
 ///
 /// # Struct options
 ///
-/// Options are passed as arguments to the `pinapod` attribute, for example
-/// `#[pinapod(compact)]`.
+/// Options are passed as arguments to `#[pinapod(...)]`:
 ///
-/// - `compact` — generate a compact schema with a fixed header and dynamic tails.
-///   Without it, the schema is fixed and occupies `Type::SIZE` bytes.
-/// - `no_inherent` — suppress the inherent `impl` block, so the schema is usable only
-///   through the `PinaPodFixed` or `PinaPodCompact` trait constants and methods.
-///   Framework code sets this when it owns the inherent surface. It is rejected on enums.
-/// - `crate = path::to::pinapod` — override the resolved `pinapod` path. Re-exporting
-///   crates set this instead of relying on dependency-name resolution.
+/// <!-- {=podDeriveStructOptions|trim|linePrefix:"/// ":true} -->
+/// - `compact` — generate a compact layout with a fixed header and packed dynamic tails. Without it, the schema uses a fixed layout of `Type::SIZE` bytes.
+/// - `no_inherent` — suppress inherent schema helper methods so an enclosing framework can expose account-aware methods with the same names while keeping all `PinaPodFixed` / `PinaPodCompact` trait implementations. Structs only.
+/// - `crate = path::to::pinapod` — override the resolved `pinapod` crate path when re-exporting `PinaPod` through another crate.<!-- {/podDeriveStructOptions} -->
 ///
 /// # Field options
 ///
-/// - `skip_accessor` — keep the field in storage and validation, but generate no
-///   accessor method for it.
-/// - `skip_patch` — keep the field in storage and validation, but omit it from the
-///   compact patch API. Use it for framework-owned metadata such as a discriminator.
+/// <!-- {=podDeriveFieldOptions|trim|linePrefix:"/// ":true} -->
+/// - `skip_accessor` — keep the field in storage and validation, but generate no convenience accessor method.
+/// - `skip_patch` — keep the field in compact storage and validation, but omit it from the generated patch builder. Frameworks use this for metadata such as account discriminators that application code must not overwrite.<!-- {/podDeriveFieldOptions} -->
 ///
-/// `prefix` is not a field option. Prefix width belongs in the field type, so
-/// `#[pinapod(prefix = u16)]` is rejected; write `pinapod::PodString<N, 2>` instead.
+/// <!-- {=podPrefixAttributeRejection|trim|linePrefix:"/// ":true} -->
+/// The derive rejects `#[pinapod(prefix = u16)]`. Prefix width belongs in the field type, so the declaration shows the exact wire representation and preserves the width through nested fields.<!-- {/podPrefixAttributeRejection} -->
 ///
 /// # Generated surface
 ///
 /// The derive generates an inherent `impl` with schema helpers, plus the `pinapod` trait
-/// implementations for the chosen layout. A fixed schema gets a `SIZE` constant and
-/// forwarding read, validate, and initialize methods; a compact schema gets the size
-/// constants and its patch methods. The helpers forward to the trait, so a schema works
-/// with or without the trait in scope.
+/// implementations for the chosen layout. A fixed schema gets `SIZE`, `read_exact`,
+/// `read_prefix`, `validate_exact`, `validate_prefix`, `initialize`, `initialize_zeroed`,
+/// and `diagnose`; a compact schema gets its size constants, reader, `diagnose`, and
+/// atomic `*Patch` methods (`updated_len`, `try_update_or_len`, `update`, `initialize`,
+/// `initialize_zeroed`).
 ///
-/// Every representation also implements `PartialEq`, `Eq`, `Hash`, and `Debug`
-/// over active content — two encodings of the same value are equal regardless
-/// of inactive capacity — and a `to_native` method that materializes the fully
-/// owned declared struct from a view. Both are conditional on the mapped pods
-/// carrying the corresponding trait (and, for `to_native`, on `FromZc`), so a
-/// custom `ZcField` mapping without them keeps compiling and simply lacks that
-/// impl.
-///
-/// `no_inherent` removes the helpers while keeping the trait contract. Framework crates
-/// set it when they own the inherent surface for a schema.
+/// Generated companions and compact views conditionally implement `PartialEq`, `Eq`,
+/// `Hash`, and `Debug` over active content plus `to_native()` via `FromZc`.
 #[proc_macro_derive(PinaPod, attributes(pinapod))]
 pub fn derive_pina_pod(input: TokenStream) -> TokenStream {
 	derive(input)
