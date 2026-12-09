@@ -2361,7 +2361,6 @@ fn generate_commit_body(
 
 	let header_size = quote! { core::mem::size_of::<#header_ty>() };
 
-	// Step 1: compute per-field old/new offsets and lengths in field order.
 	let mut setup_positions = Vec::new();
 
 	for (i, f) in tail_fields.iter().enumerate() {

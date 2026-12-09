@@ -20,7 +20,7 @@ use crate::traits::ZcField;
 /// `PFX` is the width in bytes of the length prefix or tag that precedes the payload, and it must be `1`, `2`, `4`, or `8`.<!-- {/podPrefixWidthRule} -->
 ///
 /// <!-- {=podVecCapacityRule|trim|linePrefix:"/// ":true} -->
-/// The element count must fit that prefix: `Vec<u64, 255>` is valid, `Vec<u64, 256>` is not, and `PodVec<u64, 256, 2>` restores it.<!-- {/podVecCapacityRule} -->
+/// The element count must fit that prefix: `Vec<u64, 65_535>` (`PFX = 2`) is valid, `Vec<u64, 65_536>` is rejected at compile time, and `PodVec<u64, 65_536, 4>` restores it with a four-byte prefix (or `PodVec<u64, 255, 1>` for a one-byte prefix).<!-- {/podVecCapacityRule} -->
 ///
 /// The default prefix is two bytes, so the [`Vec`](crate::Vec) alias is
 /// `PodVec<T, N, 2>`.
@@ -40,7 +40,7 @@ pub type PodVec<T, const N: usize, const PFX: usize = 2> = PodVecRepr<<T as ZcFi
 /// `PFX` is the width in bytes of the length prefix or tag that precedes the payload, and it must be `1`, `2`, `4`, or `8`.<!-- {/podPrefixWidthRule} -->
 ///
 /// <!-- {=podVecCapacityRule|trim|linePrefix:"/// ":true} -->
-/// The element count must fit that prefix: `Vec<u64, 255>` is valid, `Vec<u64, 256>` is not, and `PodVec<u64, 256, 2>` restores it.<!-- {/podVecCapacityRule} -->
+/// The element count must fit that prefix: `Vec<u64, 65_535>` (`PFX = 2`) is valid, `Vec<u64, 65_536>` is rejected at compile time, and `PodVec<u64, 65_536, 4>` restores it with a four-byte prefix (or `PodVec<u64, 255, 1>` for a one-byte prefix).<!-- {/podVecCapacityRule} -->
 ///
 /// # Stability
 ///
@@ -56,15 +56,13 @@ pub struct PodVecRepr<T: ZcElem, const N: usize, const PFX: usize = 2> {
 	data: [MaybeUninit<T>; N],
 }
 
-// Compile-time layout invariants — PFX=2 (default, backward-compat).
+// Compile-time layout invariants across supported prefix widths.
 const _: () = assert!(core::mem::size_of::<PodVecRepr<u8, 10>>() == 2 + 10);
 const _: () = assert!(core::mem::align_of::<PodVecRepr<u8, 10>>() == 1);
 const _: () = assert!(core::mem::size_of::<PodVecRepr<[u8; 32], 10>>() == 2 + 320);
 const _: () = assert!(core::mem::align_of::<PodVecRepr<[u8; 32], 10>>() == 1);
-// Compile-time layout invariants — PFX=1.
 const _: () = assert!(core::mem::size_of::<PodVecRepr<u8, 10, 1>>() == 1 + 10);
 const _: () = assert!(core::mem::align_of::<PodVecRepr<u8, 10, 1>>() == 1);
-// Compile-time layout invariants — PFX=4.
 const _: () = assert!(core::mem::size_of::<PodVecRepr<u8, 10, 4>>() == 4 + 10);
 const _: () = assert!(core::mem::align_of::<PodVecRepr<u8, 10, 4>>() == 1);
 

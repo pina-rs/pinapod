@@ -18,8 +18,8 @@ import vm from "node:vm";
 const PINA_LOGO_SVG =
   "<svg viewBox=\"0 0 320 320\" aria-hidden=\"true\" focusable=\"false\"><g fill=\"currentColor\" fill-rule=\"evenodd\" transform=\"translate(-492.8 -69.9) scale(0.85 0.62)\"><path d=\"M768 152 L793 205 Q795 210 792 217 L768 276 L744 217 Q741 210 744 204 Z\"/><path d=\"M677 209 L721 223 Q730 226 734 235 L752 281 L708 267 Q698 264 694 254 Z\"/><path d=\"M859 209 L815 223 Q806 226 802 235 L784 281 L828 267 Q838 264 842 254 Z\"/><path d=\"M782 294 L724 294 Q706 292 693 306 L662 338 Q641 360 657 384 L676 404 Z\"/><path d=\"M687 415 L793 304 Q816 281 837 307 L875 344 Q896 367 878 389 L862 405 L802 344 Q790 339 778 342 L875 439 Q897 463 878 494 L873 504 L768 397 L720 447 Z\"/><path d=\"M669 418 L751 501 L716 537 L662 484 Q635 456 658 428 Z\"/><path d=\"M760 581 L727 548 L810 464 L844 498 Z\"/><path d=\"M661 505 L742 585 L719 585 Q690 584 670 563 Q645 545 655 521 Z\"/><path d=\"M854 509 L869 524 Q880 546 864 565 Q850 585 822 586 Q803 588 787 579 Z\"/></g></svg>";
 
-const PINA_FOOTER_HTML =
-  "<footer class=\"pina-footer\"><span>Pina · Apache-2.0 · Built with mdBook</span><nav aria-label=\"Project links\"><a href=\"https://github.com/pina-rs/pina\">GitHub</a><a href=\"https://crates.io/crates/pina\">crates.io</a><a href=\"https://docs.rs/pina/\">API reference</a><a href=\"https://github.com/pina-rs/pina/blob/main/SECURITY.md\">Security</a></nav></footer>";
+const PINAPOD_FOOTER_HTML =
+  "<footer class=\"pina-footer\"><span>PinaPod · Apache-2.0 · Built with mdBook</span><nav aria-label=\"Project links\"><a href=\"https://github.com/pina-rs/pinapod\">GitHub</a><a href=\"https://crates.io/crates/pinapod\">crates.io</a><a href=\"https://docs.rs/pinapod/\">API reference</a><a href=\"https://pina.rs/\">Pina</a><a href=\"https://github.com/pina-rs/pinapod/blob/main/SECURITY.md\">Security</a></nav></footer>";
 
 const COPY_BUTTON_HTML =
   "<button class=\"clip-button\" type=\"button\" title=\"Copy to clipboard\" aria-label=\"Copy to clipboard\"><i class=\"tooltiptext\"></i></button>";
@@ -1435,12 +1435,13 @@ if(popup.style.display==="block"&&!toggle.contains(e.target)&&!popup.contains(e.
 });
 document.addEventListener("keydown",e=>{
 if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||!popup.contains(e.target)){return;}
-const li=document.activeElement&&document.activeElement.parentElement;
+const visible=Array.from(popup.querySelectorAll("button.theme")).filter(b=>b.offsetParent!==null&&getComputedStyle(b).display!=="none");
+const idx=visible.indexOf(document.activeElement);
 if(e.key==="Escape"){e.preventDefault();hide();}
-else if(e.key==="ArrowUp"&&li&&li.previousElementSibling){e.preventDefault();li.previousElementSibling.querySelector("button").focus();}
-else if(e.key==="ArrowDown"&&li&&li.nextElementSibling){e.preventDefault();li.nextElementSibling.querySelector("button").focus();}
-else if(e.key==="Home"){e.preventDefault();const f=popup.querySelector("li:first-child button");if(f){f.focus();}}
-else if(e.key==="End"){e.preventDefault();const l=popup.querySelector("li:last-child button");if(l){l.focus();}}
+else if(e.key==="ArrowUp"&&idx>0){e.preventDefault();visible[idx-1].focus();}
+else if(e.key==="ArrowDown"&&idx>=0&&idx+1<visible.length){e.preventDefault();visible[idx+1].focus();}
+else if(e.key==="Home"&&visible.length){e.preventDefault();visible[0].focus();}
+else if(e.key==="End"&&visible.length){e.preventDefault();visible[visible.length-1].focus();}
 });
 })();
 
@@ -2024,8 +2025,8 @@ export function optimizeBook(bookDir: string): OptimizeStats {
   const hlDarkCss = findSingle(files, /^tomorrow-night(?:-[a-f0-9]+)?\.css$/);
   const hlAyuCss = findSingle(files, /^ayu-highlight(?:-[a-f0-9]+)?\.css$/);
 
-  const pinaCss = findSingle(files, /^theme\/pina(?:-[a-f0-9]+)?\.css$/);
-  const pinaJs = findSingle(files, /^theme\/pina(?:-[a-f0-9]+)?\.js$/);
+  const pinaCss = findSingle(files, /^theme\/(?:pina|pinapod)(?:-[a-f0-9]+)?\.css$/);
+  const pinaJs = findSingle(files, /^theme\/(?:pina|pinapod)(?:-[a-f0-9]+)?\.js$/);
   const isPinaBranded = pinaCss !== null && pinaJs !== null;
 
   const htmlFiles = files.filter((f) => f.endsWith(".html"));
@@ -2152,7 +2153,7 @@ export function optimizeBook(bookDir: string): OptimizeStats {
     let tocSource = readFileSync(join(root, tocJs), "utf8");
     if (isPinaBranded) {
       const sidebarHeadExpr =
-        `'<div class="pina-sidebar-head"><a class="pina-brand" href="'+(path_to_root===""?"./":path_to_root)+'" aria-label="Pina home">${PINA_LOGO_SVG}<span class="pina-brand-name">pina</span></a><a class="pina-sidebar-link" href="https://github.com/pina-rs/pina">GitHub ↗</a></div>'`;
+        `'<div class="pina-sidebar-head"><a class="pina-brand" href="'+(path_to_root===""?"./":path_to_root)+'" aria-label="PinaPod home">${PINA_LOGO_SVG}<span class="pina-brand-name">pinapod</span></a><a class="pina-sidebar-link" href="https://github.com/pina-rs/pinapod">GitHub ↗</a></div>'`;
       tocSource = tocSource.replace(
         /(\/\/ Track and set sidebar scroll position)/,
         `if(!this.querySelector('.pina-sidebar-head')){this.insertAdjacentHTML('afterbegin',${sidebarHeadExpr});}\n$1`,
@@ -2266,16 +2267,16 @@ export function optimizeBook(bookDir: string): OptimizeStats {
     // Remove inline `window.playground_copyable = true;` script.
     html = html.replace(/<script>\s*window\.playground_copyable\s*=\s*true;\s*<\/script>\s*/g, "");
 
-    // Statically SSR `pina.js` chrome so zero layout shift occurs on load.
+    // Statically SSR `pinapod.js` chrome so zero layout shift occurs on load.
     if (isPinaBranded) {
       const brandHtml =
-        `<a class="pina-brand" href="${homeHref}" aria-label="Pina home">${PINA_LOGO_SVG}<span class="pina-brand-name">pina</span><span class="pina-brand-tag">docs</span></a>`;
+        `<a class="pina-brand" href="${homeHref}" aria-label="PinaPod home">${PINA_LOGO_SVG}<span class="pina-brand-name">pinapod</span><span class="pina-brand-tag">docs</span></a>`;
       html = html.replace(/<h1 class="menu-title">[\s\S]*?<\/h1>/, `<h1 class="menu-title">${brandHtml}</h1>`);
       html = html.replace(/(<button[^>]*id="mdbook-theme-default_theme"[^>]*>)[^<]*(<\/button>)/, "$1Auto$2");
       html = html.replace(/(<button[^>]*id="mdbook-theme-light"[^>]*>)[^<]*(<\/button>)/, "$1Light$2");
       html = html.replace(/(<button[^>]*id="mdbook-theme-navy"[^>]*>)[^<]*(<\/button>)/, "$1Dark$2");
       if (!isPrint && !html.includes("class=\"pina-footer\"")) {
-        html = html.replace("</main>", `</main>${PINA_FOOTER_HTML}`);
+        html = html.replace("</main>", `</main>${PINAPOD_FOOTER_HTML}`);
       }
     }
 

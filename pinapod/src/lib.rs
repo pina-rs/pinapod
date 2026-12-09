@@ -1,8 +1,7 @@
 //! Alignment-one, zero-copy representations for Solana account and instruction bytes.
 //!
-//! `PinaPod` maps validated account bytes to Rust types whose stored layout is exactly the
-//! wire layout. The derive generates the representation, and every safe reader proves the
-//! representation's invariants before it hands out a reference.
+//! <!-- {=pinapodIntro|trim|linePrefix:"//! ":true} -->
+//! **`PinaPod`** defines alignment-one, allocation-free, zero-copy representations for Solana account and instruction bytes. Derive `PinaPod` on a struct or enum to get a canonical wire layout whose safe readers validate every tag, discriminant, length prefix, UTF-8 byte, and buffer bound before forming a reference.<!-- {/pinapodIntro} -->
 //!
 //! <!-- {=podAlignmentAndValidationContract|trim|linePrefix:"//! ":true} -->
 //! All representations have alignment one, so a stored field can be read at any byte offset without a copy or a relocation.
@@ -11,10 +10,11 @@
 //!
 //! # Layouts
 //!
-//! A fixed layout always occupies `Type::SIZE` bytes, so a field offset never moves and
-//! every access is direct after validation. A compact layout keeps fixed fields in a
-//! header and packs active string and vector bytes after that header, so the allocation
-//! tracks active data at the cost of a resize lifecycle.
+//! A fixed layout always occupies `Type::SIZE` bytes, so every field offset is constant
+//! and direct after validation. A compact layout (`#[pinapod(compact)]`) keeps fixed
+//! fields in a header and packs active string and vector bytes into trailing tails,
+//! allowing accounts to grow and shrink with active data via atomic `*Patch` updates.
+//! Compact layouts also support tagged-union enums (`#[pinapod(compact)] #[repr(u8..=u64)]`).
 //!
 //! # Example
 //!
@@ -36,9 +36,11 @@
 //! # Ok::<(), pinapod::PinaPodError>(())
 //! ```
 //!
-//! The same containers appear in a schema as `String<32>` and `Vec<u16, 8>`, and the
-//! derive generates the alignment-one representation plus its reader and writer. The
-//! [book](https://pina-rs.github.io/pinapod/) walks through a full schema.
+//! In a derived schema these containers appear as `String<32>` and `Vec<u16, 8>`, and
+//! the derive generates the alignment-one companion, validated readers, `diagnose`,
+//! value traits, and `to_native` materialization. The
+//! [PinaPod book](https://pina-rs.github.io/pinapod/) walks through fixed schemas,
+//! compact accounts, and compact enums end to end.
 //!
 //! # Pod types
 //!
@@ -63,15 +65,15 @@
 //! # Features
 //!
 //! <!-- {=podFeatureTable|trim|linePrefix:"//! ":true} -->
-//! | Feature                          | Adds                                                                                    |
-//! | -------------------------------- | --------------------------------------------------------------------------------------- |
-//! | `compact-commit-full-validation` | The full semantic walk at the compact commit entry, instead of the layout-only default  |
-//! | `fixed`                          | Mappings for signed and unsigned `fixed` 1.30.0 values, re-exported as `pinapod::fixed` |
-//! | `floats`                         | `PodF32`/`PodF64` and mappings for native `f32`/`f64`                                   |
-//! | `kani`                           | Kani proof harnesses, compiled by `cargo kani --features kani`                          |
-//! | `solana-address`                 | A mapping for `solana_address::Address`                                                 |
-//! | `solana-program-error`           | Conversion from `PinaPodError` to `ProgramError`                                        |
-//! | `wincode`                        | Canonical `SchemaRead` and `SchemaWrite` implementations                                |<!-- {/podFeatureTable} -->
+//! | Feature                          | Adds                                                                                      |
+//! | -------------------------------- | ----------------------------------------------------------------------------------------- |
+//! | `compact-commit-full-validation` | Full semantic validation at the compact commit entry instead of the layout-only walk      |
+//! | `fixed`                          | Mappings for signed and unsigned `fixed` 1.x (`^1.29.0`), re-exported as `pinapod::fixed` |
+//! | `floats`                         | `PodF32`/`PodF64` and mappings for native `f32`/`f64`                                     |
+//! | `kani`                           | Kani proof harnesses, compiled by `cargo kani --features kani`                            |
+//! | `solana-address`                 | Mapping for `solana_address::Address`                                                     |
+//! | `solana-program-error`           | Conversion from `PinaPodError` to `ProgramError`                                          |
+//! | `wincode`                        | Canonical `SchemaRead` and `SchemaWrite` implementations                                  |<!-- {/podFeatureTable} -->
 //!
 //! <!-- {=podFeatureDefaultsContract|trim|linePrefix:"//! ":true} -->
 //! No feature is enabled by default, so the core crate stays `no_std` and dependency-free.
@@ -103,11 +105,9 @@
 //!
 //! # Documentation
 //!
-//! The [PinaPod book](https://pina-rs.github.io/pinapod/) covers layout choices,
-//! migration steps, and the safety model. Use this API reference for item signatures.
-//!
-//! <!-- {=podMdtManagedDocNote|trim|linePrefix:"//! ":true} -->
-//! This section is synchronized by `mdt` and expands from `api-docs.t.md`. Edit the provider, then run `devenv shell docs:sync`.<!-- {/podMdtManagedDocNote} -->
+//! The [PinaPod book](https://pina-rs.github.io/pinapod/) covers layout selection,
+//! compact schemas and enums, framework integration, the safety model, and benchmarks.
+//! Use this API reference for exact item signatures.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -186,7 +186,7 @@ mod generated_proofs;
 /// `PFX` is the width in bytes of the length prefix or tag that precedes the payload, and it must be `1`, `2`, `4`, or `8`.<!-- {/podPrefixWidthRule} -->
 ///
 /// <!-- {=podStringCapacityRule|trim|linePrefix:"/// ":true} -->
-/// The capacity must fit that prefix: `String<255>` is valid, `String<256>` is not, and `PodString<256, 2>` restores it.<!-- {/podStringCapacityRule} -->
+/// The capacity must fit that prefix: `String<255>` (`PFX = 1`) is valid, `String<256>` is rejected at compile time, and `PodString<256, 2>` restores it with a two-byte prefix.<!-- {/podStringCapacityRule} -->
 ///
 /// <!-- {=podCapacityOverflowAdvice|trim|linePrefix:"/// ":true} -->
 /// Choose the capacity from the largest value the schema must hold, because a write that does not fit is rejected rather than truncated.<!-- {/podCapacityOverflowAdvice} -->
@@ -203,7 +203,7 @@ pub type String<const N: usize> = PodString<N, 1>;
 /// `PFX` is the width in bytes of the length prefix or tag that precedes the payload, and it must be `1`, `2`, `4`, or `8`.<!-- {/podPrefixWidthRule} -->
 ///
 /// <!-- {=podVecCapacityRule|trim|linePrefix:"/// ":true} -->
-/// The element count must fit that prefix: `Vec<u64, 255>` is valid, `Vec<u64, 256>` is not, and `PodVec<u64, 256, 2>` restores it.<!-- {/podVecCapacityRule} -->
+/// The element count must fit that prefix: `Vec<u64, 65_535>` (`PFX = 2`) is valid, `Vec<u64, 65_536>` is rejected at compile time, and `PodVec<u64, 65_536, 4>` restores it with a four-byte prefix (or `PodVec<u64, 255, 1>` for a one-byte prefix).<!-- {/podVecCapacityRule} -->
 ///
 /// <!-- {=podCapacityOverflowAdvice|trim|linePrefix:"/// ":true} -->
 /// Choose the capacity from the largest value the schema must hold, because a write that does not fit is rejected rather than truncated.<!-- {/podCapacityOverflowAdvice} -->

@@ -1,11 +1,34 @@
-# pinapod-derive
+<h1 align="center">pinapod-derive</h1>
 
-`pinapod-derive` implements `#[derive(PinaPod)]`. Depend on `pinapod`, which re-exports the derive and its runtime traits.
+<!-- {=pinapodDeriveBadges} -->
+
+<p align="center">
+	<a href="https://crates.io/crates/pinapod-derive"><img alt="Crates.io" src="https://img.shields.io/badge/crates.io-pinapod--derive-orange?logo=rust&style=flat-square"></a>
+	<a href="https://docs.rs/pinapod-derive/"><img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-pinapod--derive-1f425f?logo=docs.rs&style=flat-square"></a>
+	<a href="https://github.com/pina-rs/pinapod/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/pina-rs/pinapod/ci.yml?label=CI&logo=githubactions&style=flat-square"></a>
+	<a href="https://opensource.org/license/apache-2.0"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue?logo=apache&style=flat-square"></a>
+</p>
+
+<!-- {/pinapodDeriveBadges} -->
+
+<!-- {=pinapodDeriveIntro} -->
+
+`pinapod-derive` implements `#[derive(PinaPod)]`, generating alignment-one zero-copy representations, validated readers, field-attributed diagnostics, value traits (`PartialEq`, `Eq`, `Hash`, `Debug`), `to_native()` materialization, and atomic compact patches for Rust structs and enums.
+
+Depend on [`pinapod`](https://crates.io/crates/pinapod), which re-exports the derive macro alongside its runtime traits and keeps both crates locked to the exact same version.
+
+<!-- {/pinapodDeriveIntro} -->
+
+<!-- {=pinapodInstall} -->
 
 ```toml
 [dependencies]
 pinapod = "0.4"
 ```
+
+PinaPod is `no_std` with zero default features and supports Rust 1.89+ (aligned with Agave's toolchain window; see [Supported toolchains](https://pina-rs.github.io/pinapod/support.html)).
+
+<!-- {/pinapodInstall} -->
 
 ```rust
 use pinapod::PinaPod;
@@ -18,61 +41,57 @@ struct Balance {
 }
 ```
 
-## Fixed output
+## Struct and field attributes
 
-For a fixed struct named `Balance`, the derive generates:
+### Struct options (`#[pinapod(...)]`)
 
-- `BalanceZc`, an alignment-one representation with mapped pod fields.
-- A `PinaPod` marker implementation.
-- A `PinaPodFixed` implementation with `BalanceZc` as its complete representation.
-- An inherent `Balance::SIZE` calculated with `size_of::<BalanceZc>()`.
-- Inherent `read_exact`, `read_prefix`, validation, and initialization methods.
-- Recursive `ZcValidate`, `ZcElem`, and `ZcField` implementations.
+<!-- {=podDeriveStructOptions} -->
 
-Direct dependencies can rename the `pinapod` package in `Cargo.toml`; the derive resolves that dependency automatically. A framework that re-exports PinaPod must provide its public crate path:
+- `compact` — generate a compact layout with a fixed header and packed dynamic tails. Without it, the schema uses a fixed layout of `Type::SIZE` bytes.
+- `no_inherent` — suppress inherent schema helper methods so an enclosing framework can expose account-aware methods with the same names while keeping all `PinaPodFixed` / `PinaPodCompact` trait implementations. Structs only.
+- `crate = path::to::pinapod` — override the resolved `pinapod` crate path when re-exporting `PinaPod` through another crate.
+
+<!-- {/podDeriveStructOptions} -->
+
+### Field options (`#[pinapod(...)]`)
+
+<!-- {=podDeriveFieldOptions} -->
+
+- `skip_accessor` — keep the field in storage and validation, but generate no convenience accessor method.
+- `skip_patch` — keep the field in compact storage and validation, but omit it from the generated patch builder. Frameworks use this for metadata such as account discriminators that application code must not overwrite.
+
+<!-- {/podDeriveFieldOptions} -->
+
+Direct dependencies can rename the `pinapod` package in `Cargo.toml`; the derive resolves that dependency automatically. A framework that re-exports PinaPod provides its public crate path and can suppress inherent helpers or protect discriminator fields:
 
 ```rust
 #[derive(pina::PinaPod)]
 #[pinapod(crate = pina::pinapod, no_inherent)]
 struct FrameworkAccount {
+	#[pinapod(skip_accessor, skip_patch)]
+	discriminator: [u8; 8],
 	value: u64,
 }
 ```
 
-`no_inherent` suppresses schema-level fixed helper methods so the framework can provide account-aware methods with the same names. It does not remove the trait implementations or the generated representation. Direct derives should keep the default inherent helpers.
+## Fixed output
 
-Framework-owned fields can opt out of generated conveniences:
+For a fixed struct named `Balance`, the derive generates:
 
-```rust
-#[pinapod(skip_accessor, skip_patch)]
-discriminator: [u8; 8],
-```
+- `BalanceZc`, an alignment-one representation with mapped pod fields, conditional `PartialEq`, `Eq`, `Hash`, `Debug`, and `to_native()` materialization.
+- `PinaPod` and `PinaPodFixed` trait implementations (including `PinaPodFixed::initialize_zeroed`, callable with `use pinapod::PinaPodFixed;` or `<Balance as PinaPodFixed>::initialize_zeroed(...)`).
+- Inherent `Balance::SIZE` (calculated with `size_of::<BalanceZc>()`) plus forwarding `read_exact`, `read_exact_mut`, `read_prefix`, `read_prefix_mut`, `validate_exact`, `validate_prefix`, `initialize`, and `diagnose` methods.
+- Recursive `ZcValidate` (with compile-time `TRIVIALLY_VALID`), `ZcElem`, `ZcField`, and `FromZc` implementations.
 
-`skip_accessor` omits the field's convenience accessor. `skip_patch` keeps the field in compact storage and validation but omits it from the generated patch. Pina uses both options for account discriminators that only the framework may write.
-
-For a unit enum with `#[repr(u8)]`, `#[repr(u16)]`, `#[repr(u32)]`, or `#[repr(u64)]`, the derive generates a transparent companion. The companion checks compiler-evaluated discriminants and provides conversions to and from the native enum.
+For a unit enum with `#[repr(u8)]`, `#[repr(u16)]`, `#[repr(u32)]`, or `#[repr(u64)]`, the derive generates a transparent companion that checks compiler-evaluated discriminants and converts to and from the native enum.
 
 ## Compact output
 
-Add `#[pinapod(compact)]` to select the compact layout.
+Add `#[pinapod(compact)]` on a struct or `#[repr(u8|u16|u32|u64)]` enum to select the compact layout.
 
-```rust
-use pinapod::PinaPod;
-use pinapod::String;
-use pinapod::Vec;
+For a compact struct, the derive generates an alignment-one header, a validated borrowed `*Ref` reader (with conditional `PartialEq`, `Eq`, `Hash`, `Debug`, and `to_native()`), an atomic `*Patch` builder supporting `updated_len`, `update`, `try_update_or_len`, `initialize`, and `initialize_zeroed`, plus `diagnose`. Dynamic length metadata and internal edit state stay private.
 
-#[derive(PinaPod)]
-#[pinapod(compact)]
-struct Journal {
-	revision: u64,
-	entries: Vec<u64, 1024>,
-	note: Option<String<128>>,
-}
-```
-
-The derive generates an alignment-one header, a validated borrowed reader, and an atomic patch API. Dynamic length metadata and internal edit state remain private. The generated validator checks the allocation against its minimum, maximum, and tail granularity, then checks every offset and length before it forms a tail reference.
-
-Compact fields support these forms:
+Compact struct fields support these forms:
 
 <!-- {=podCompactFieldGrammar} -->
 
@@ -85,21 +104,48 @@ Compact fields support these forms:
 
 <!-- {/podCompactFieldGrammar} -->
 
-A compact struct can contain more than one dynamic tail. Unsupported dynamic nesting produces a compile error that lists the accepted forms.
+A compact struct can contain multiple dynamic tails and const-generic capacities. Compact enums support unit variants, fixed `PinaPodFixed` payloads, `String<N>` payloads, and `Vec<T, N>` payloads; their `*Ref` views expose the validated variant payloads directly (without `diagnose`, `PartialEq`/`Eq`/`Hash`/`Debug`, or `to_native()`). Unsupported dynamic nesting produces a compile error that lists the accepted forms.
 
-## Prefix widths
+## Container recognition and prefix widths
 
-`String<N>` uses a one-byte prefix. `Vec<T, N>` uses a two-byte prefix. Use `PodString<N, PFX>` or `PodVec<T, N, PFX>` for an explicit width, where `PFX` is `1`, `2`, `4`, or `8`.
+<!-- {=podContainerRecognitionRule} -->
+
+The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `PodString`, `Vec`, `PodVec`, or `Option`, a literal `pinapod::`, `pinapod::pod::`, or `pina::` path, or `core::option::Option` / `std::option::Option`. Every other path — including a renamed dependency alias such as `wire::String<8>` — is treated as fixed inline storage and must implement `ZcField` (import `use wire::String;` and write `String<8>` to select a dynamic tail).
+
+Because recognition matches literal path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`PodString`/`Vec`/`PodVec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
+
+<!-- {/podContainerRecognitionRule} -->
+
+<!-- {=podSchemaAliases} -->
+
+The schema aliases choose common prefix widths, so ordinary declarations stay short:
+
+- `String<N>` is `PodString<N, 1>`.
+- `Vec<T, N>` is `PodVec<T, N, 2>`.
+
+<!-- {/podSchemaAliases} -->
+
+<!-- {=podPrefixWidthRule} -->
+
+`PFX` is the width in bytes of the length prefix or tag that precedes the payload, and it must be `1`, `2`, `4`, or `8`.
+
+<!-- {/podPrefixWidthRule} -->
+
+<!-- {=pinapodPrefixExample} -->
 
 ```rust
 use pinapod::PinaPod;
+use pinapod::PodString;
 use pinapod::PodVec;
 
 #[derive(PinaPod)]
-struct History {
+struct Archive {
+	label: PodString<300, 2>,
 	values: PodVec<u64, 1024, 2>,
 }
 ```
+
+<!-- {/pinapodPrefixExample} -->
 
 <!-- {=podPrefixAttributeRejection} -->
 

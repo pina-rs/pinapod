@@ -1,21 +1,68 @@
-# PinaPod
+<h1 align="center">pinapod</h1>
 
-PinaPod defines alignment-one, zero-copy representations for Solana account and instruction data. The derive generates the representation, validates bytes before forming references, and keeps the v0.1 wire format.
+<p align="center">
+	<strong>Alignment-one, zero-copy wire formats for <code>no_std</code> Solana accounts and instructions.</strong>
+</p>
 
-PinaPod is the Pina-maintained fork of [ZeroPod](https://github.com/blueshift-gg/zeropod). The crates have independent versions. PinaPod reviews upstream changes before porting them.
+<p align="center">
+	<a href="#why-pinapod"><strong>Why PinaPod?</strong></a> ·
+	<a href="#pick-a-layout"><strong>Layouts</strong></a> ·
+	<a href="#pod-types"><strong>Pod Types</strong></a> ·
+	<a href="#features"><strong>Features</strong></a> ·
+	<a href="https://pina-rs.github.io/pinapod/"><strong>Book</strong></a> ·
+	<a href="https://docs.rs/pinapod/"><strong>API Docs</strong></a>
+</p>
+
+<!-- {=pinapodBadges} -->
+
+<p align="center">
+	<a href="https://crates.io/crates/pinapod"><img alt="Crates.io" src="https://img.shields.io/badge/crates.io-pinapod-orange?logo=rust&style=flat-square"></a>
+	<a href="https://docs.rs/pinapod/"><img alt="Docs.rs" src="https://img.shields.io/badge/docs.rs-pinapod-1f425f?logo=docs.rs&style=flat-square"></a>
+	<a href="https://github.com/pina-rs/pinapod/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/pina-rs/pinapod/ci.yml?label=CI&logo=githubactions&style=flat-square"></a>
+	<a href="https://codecov.io/gh/pina-rs/pinapod"><img alt="Coverage" src="https://img.shields.io/codecov/c/github/pina-rs/pinapod?label=coverage&logo=codecov&style=flat-square"></a>
+	<a href="https://opensource.org/license/apache-2.0"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue?logo=apache&style=flat-square"></a>
+</p>
+
+<!-- {/pinapodBadges} -->
+
+<!-- {=pinapodIntro} -->
+
+**`PinaPod`** defines alignment-one, allocation-free, zero-copy representations for Solana account and instruction bytes. Derive `PinaPod` on a struct or enum to get a canonical wire layout whose safe readers validate every tag, discriminant, length prefix, UTF-8 byte, and buffer bound before forming a reference.
+
+<!-- {/pinapodIntro} -->
+
+## Why PinaPod?
+
+<!-- {=pinapodGuarantees} -->
+
+- **Validated before cast**: safe readers verify the complete representation before returning a typed reference.
+- **Explicit read contracts**: fixed `read_exact` rejects truncated and trailing bytes; `read_prefix` validates one value at the start of a larger buffer.
+- **Zero-cost all-POD fast paths**: types where every initialized bit pattern is valid set `ZcValidate::TRIVIALLY_VALID = true`, eliminating element loops at compile time.
+- **Atomic compact updates**: `#[pinapod(compact)]` generates typed patches with checked offset arithmetic and single-pass `try_update_or_len` commits — rejected writes leave bytes untouched.
+- **Canonical zeroing**: fixed and compact initialization zero destination storage after verifying buffer size (and re-zero on configuration or validation failure); shortening or clearing any container or compact tail zeroes vacated bytes so stale data is never disclosed.
+- **Field-attributed diagnostics**: fixed schemas and compact structs expose `diagnose(&bytes)` to report the exact field and `PinaPodError` that rejected a buffer.
+- **`no_std` and zero default dependencies**: compiles cleanly for bare-metal and SBF targets with Rust 1.89+.
+
+<!-- {/pinapodGuarantees} -->
 
 ## Install
+
+<!-- {=pinapodInstall} -->
 
 ```toml
 [dependencies]
 pinapod = "0.4"
 ```
 
-PinaPod supports Rust 1.89 and newer. The MSRV follows the Rust versions supported by Solana's Agave releases; see the [supported toolchains page](https://pina-rs.github.io/pinapod/support.html) for the current alignment and policy. The runtime crate is `no_std`.
+PinaPod is `no_std` with zero default features and supports Rust 1.89+ (aligned with Agave's toolchain window; see [Supported toolchains](https://pina-rs.github.io/pinapod/support.html)).
+
+<!-- {/pinapodInstall} -->
 
 ## Pick a layout
 
-Use a fixed layout when the account allocation never changes. Bounded strings, vectors, and options work in fixed layouts.
+### Fixed layout
+
+Use a fixed layout when the account allocation never changes. Bounded strings, vectors, options, nested containers, generics, and unit enums all work in fixed schemas and occupy a single compile-time `Schema::SIZE`.
 
 <!-- {=podContainerFootprintContract} -->
 
@@ -25,8 +72,12 @@ A container reserves its full capacity wherever it appears, so a smaller value n
 
 <!-- {/podContainerFootprintContract} -->
 
+<!-- {=pinapodFixedExample} -->
+
 ```rust
-use pinapod::{PinaPod, String, Vec};
+use pinapod::PinaPod;
+use pinapod::String;
+use pinapod::Vec;
 
 #[derive(PinaPod)]
 struct Profile {
@@ -45,27 +96,51 @@ Profile::initialize(&mut data, |profile| {
 
 let profile = Profile::read_exact(&data)?;
 assert_eq!(profile.display_name.as_str(), "ifi");
+assert_eq!(profile.roles[0].get(), 7);
 # Ok::<(), pinapod::PinaPodError>(())
 ```
 
-Use a compact layout when the allocation must track active data. Compact schemas store fixed fields in a header and pack active string and vector bytes after that header.
+<!-- {/pinapodFixedExample} -->
+
+### Compact layout
+
+Add `#[pinapod(compact)]` when the allocation should grow and shrink with active data. Compact schemas keep fixed fields and length metadata in a header, pack active string and vector bytes into trailing tails, and apply changes through a preflighted, atomic `*Patch` builder.
+
+<!-- {=pinapodCompactExample} -->
 
 ```rust
 use pinapod::PinaPod;
 use pinapod::String;
 use pinapod::Vec;
+use pinapod::pod::PodU64;
 
 #[derive(PinaPod)]
 #[pinapod(compact)]
 struct Journal {
-	authority: [u8; 32],
-	revision: u64,
-	entries: Vec<u64, 1024>,
-	note: Option<String<128>>,
+	pub authority: [u8; 32],
+	pub revision: u64,
+	pub entries: Vec<u64, 1024>,
+	pub note: Option<String<128>>,
 }
+
+let mut data = vec![0_u8; Journal::MAX_SIZE];
+let entries = [PodU64::from(10), PodU64::from(20)];
+let patch = JournalPatch::new()
+	.authority([7; 32])
+	.revision(1)
+	.replace_entries(&entries)
+	.note(Some("opening entry"));
+
+let encoded_len = Journal::initialize(&mut data, &patch)?;
+let journal = Journal::read_prefix(&data[..encoded_len])?;
+assert_eq!(journal.revision.get(), 1);
+assert_eq!(journal.note(), Some("opening entry"));
+# Ok::<(), pinapod::PinaPodError>(())
 ```
 
-Compact schemas support multiple tails. See the [compact account guide](https://pina-rs.github.io/pinapod/compact-accounts.html) for the supported grammar and update API.
+Compact schemas support multiple tails, const-generic capacities, and tagged-union enums (`#[pinapod(compact)] #[repr(u8)] enum`). See the [compact accounts guide](https://pina-rs.github.io/pinapod/compact-accounts.html) and [compact enums guide](https://pina-rs.github.io/pinapod/compact-enums.html).
+
+<!-- {/pinapodCompactExample} -->
 
 ## Set a prefix width in the type
 
@@ -78,7 +153,7 @@ The schema aliases choose common prefix widths, so ordinary declarations stay sh
 
 <!-- {/podSchemaAliases} -->
 
-Use the pod types when the wire format needs another width.
+Use `PodString<N, PFX>`, `PodVec<T, N, PFX>`, or `PodOption<T, PFX>` directly when the wire format needs another width.
 
 <!-- {=podPrefixWidthRule} -->
 
@@ -88,9 +163,11 @@ Use the pod types when the wire format needs another width.
 
 <!-- {=podStringCapacityRule} -->
 
-The capacity must fit that prefix: `String<255>` is valid, `String<256>` is not, and `PodString<256, 2>` restores it.
+The capacity must fit that prefix: `String<255>` (`PFX = 1`) is valid, `String<256>` is rejected at compile time, and `PodString<256, 2>` restores it with a two-byte prefix.
 
 <!-- {/podStringCapacityRule} -->
+
+<!-- {=pinapodPrefixExample} -->
 
 ```rust
 use pinapod::PinaPod;
@@ -103,6 +180,8 @@ struct Archive {
 	values: PodVec<u64, 1024, 2>,
 }
 ```
+
+<!-- {/pinapodPrefixExample} -->
 
 <!-- {=podPrefixAttributeRejection} -->
 
@@ -139,15 +218,15 @@ Safe readers validate tags, lengths, UTF-8, enum discriminants, nested values, a
 
 <!-- {=podFeatureTable} -->
 
-| Feature                          | Adds                                                                                    |
-| -------------------------------- | --------------------------------------------------------------------------------------- |
-| `compact-commit-full-validation` | The full semantic walk at the compact commit entry, instead of the layout-only default  |
-| `fixed`                          | Mappings for signed and unsigned `fixed` 1.30.0 values, re-exported as `pinapod::fixed` |
-| `floats`                         | `PodF32`/`PodF64` and mappings for native `f32`/`f64`                                   |
-| `kani`                           | Kani proof harnesses, compiled by `cargo kani --features kani`                          |
-| `solana-address`                 | A mapping for `solana_address::Address`                                                 |
-| `solana-program-error`           | Conversion from `PinaPodError` to `ProgramError`                                        |
-| `wincode`                        | Canonical `SchemaRead` and `SchemaWrite` implementations                                |
+| Feature                          | Adds                                                                                      |
+| -------------------------------- | ----------------------------------------------------------------------------------------- |
+| `compact-commit-full-validation` | Full semantic validation at the compact commit entry instead of the layout-only walk      |
+| `fixed`                          | Mappings for signed and unsigned `fixed` 1.x (`^1.29.0`), re-exported as `pinapod::fixed` |
+| `floats`                         | `PodF32`/`PodF64` and mappings for native `f32`/`f64`                                     |
+| `kani`                           | Kani proof harnesses, compiled by `cargo kani --features kani`                            |
+| `solana-address`                 | Mapping for `solana_address::Address`                                                     |
+| `solana-program-error`           | Conversion from `PinaPodError` to `ProgramError`                                          |
+| `wincode`                        | Canonical `SchemaRead` and `SchemaWrite` implementations                                  |
 
 <!-- {/podFeatureTable} -->
 
@@ -161,9 +240,22 @@ Enable only what a program reads from or writes to the wire.
 
 ## Documentation and verification
 
-The [PinaPod book](https://pina-rs.github.io/pinapod/) contains the API guide, the migration guides ([v0.1 to v0.2](https://pina-rs.github.io/pinapod/migration-v0.2.html) and [v0.2 to v0.3](https://pina-rs.github.io/pinapod/migration-v0.3.html)), the safety model, and benchmark instructions. The repository runs native tests on the pinned nightly, current stable, and the MSRV; Miri regressions; Kani proofs including derive-generated compact schemas; coverage-guided fuzzing over every untrusted-input reader (see [fuzz/README.md](fuzz/README.md)); wire-format fixtures; and a Criterion comparison against both PinaPod v0.1 and upstream ZeroPod. Versions and changelogs are managed by MonoChange, which also provides the semantic-version compatibility check for each release.
+<!-- {=pinapodVerification} -->
 
-Report a suspected soundness or security defect through GitHub private vulnerability reporting. See [SECURITY.md](SECURITY.md) for the required report details.
+The [PinaPod book](https://pina-rs.github.io/pinapod/) covers layout selection, fixed and compact schemas, compact enums, pod containers, framework integration, the safety model, and benchmarks.
+
+Every change is verified across six layers:
+
+- **Native and toolchain matrix**: pinned nightly, current stable, MSRV (`1.89`), bare-metal `thumbv7em-none-eabihf` (`no_std`), and 32-bit `i686` targets.
+- **Miri**: exercises pointer casts, aliasing, and initialization invariants on real memory.
+- **Kani**: symbolic model-checking proofs for numeric pods, containers, and derive-generated compact schemas.
+- **Fuzzing**: coverage-guided `cargo-fuzz` targets over every untrusted-input reader and patch commit (see [`fuzz/README.md`](https://github.com/pina-rs/pinapod/blob/main/fuzz/README.md)).
+- **Compile-fail UI fixtures**: pins exact diagnostics for invalid prefixes, unsupported nesting, shadowing lookalikes, and private metadata enforcement.
+- **Deterministic benchmarks**: Valgrind/iai-callgrind instruction-count regression gating plus Criterion throughput comparisons.
+
+Report a suspected soundness or security defect through GitHub private vulnerability reporting; see [`SECURITY.md`](https://github.com/pina-rs/pinapod/blob/main/SECURITY.md).
+
+<!-- {/pinapodVerification} -->
 
 ## License
 

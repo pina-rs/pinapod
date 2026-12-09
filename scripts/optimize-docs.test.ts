@@ -154,3 +154,24 @@ test("optimizeBook supports hash-files=false, classic script search data, deferr
   assert.equal(second.bundleCssFile, first.bundleCssFile);
   assert.equal(readFileSync(join(dir, "intro.html"), "utf8"), html);
 });
+
+test("optimizeBook SSRs PinaPod header and footer when theme/pinapod assets are present", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pinapod-opt-branded-"));
+  mkdirSync(join(dir, "css"));
+  mkdirSync(join(dir, "theme"));
+  writeFileSync(join(dir, "css/general.css"), "body { color: #111; }");
+  writeFileSync(join(dir, "theme/pinapod.css"), ".pina-brand { display: inline-flex; }");
+  writeFileSync(join(dir, "theme/pinapod.js"), "// chrome");
+  writeFileSync(join(dir, "book.js"), "// book");
+  writeFileSync(
+    join(dir, "index.html"),
+    `<!DOCTYPE html><html><head><link rel="stylesheet" href="css/general.css"><link rel="stylesheet" href="theme/pinapod.css"></head><body><div id="mdbook-body-container"><h1 class="menu-title">PinaPod</h1><main>Hi</main><script src="book.js"></script><script src="theme/pinapod.js"></script></div></body></html>`,
+  );
+
+  optimizeBook(dir);
+  const html = readFileSync(join(dir, "index.html"), "utf8");
+  assert.match(html, /aria-label="PinaPod home"/);
+  assert.match(html, /https:\/\/github\.com\/pina-rs\/pinapod/);
+  assert.match(html, /https:\/\/docs\.rs\/pinapod\//);
+  assert.equal(existsSync(join(dir, "theme/pinapod.js")), false);
+});

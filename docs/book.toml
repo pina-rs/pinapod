@@ -1,9 +1,9 @@
 [book]
-title = "PinaPod Book"
+title = "PinaPod"
 authors = ["pina-rs contributors"]
 language = "en"
 src = "src"
-description = "Design, usage, and verification documentation for PinaPod."
+description = "Alignment-one, allocation-free, zero-copy representations for no_std Solana accounts and instructions."
 
 [build]
 build-dir = "book"
@@ -15,6 +15,12 @@ preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/pina-rs/pinapod"
 edit-url-template = "https://github.com/pina-rs/pinapod/edit/main/docs/{path}"
 site-url = "/pinapod/"
+additional-css = ["theme/pinapod.css"]
+additional-js = ["theme/pinapod.js"]
+
+[output.html.fold]
+enable = true
+level = 1
 
 [output.html.playground]
 runnable = false

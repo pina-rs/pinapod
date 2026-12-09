@@ -11,9 +11,6 @@
 //! Implementing [`PinaPodFixed`], [`PinaPodCompact`], [`ZcElem`], or [`ZcField`] by hand
 //! is unsafe, because each carries a contract that safe readers rely on. Prefer
 //! `#[derive(PinaPod)]`.
-//!
-//! <!-- {=podMdtManagedDocNote|trim|linePrefix:"//! ":true} -->
-//! This section is synchronized by `mdt` and expands from `api-docs.t.md`. Edit the provider, then run `devenv shell docs:sync`.<!-- {/podMdtManagedDocNote} -->
 
 use crate::error::PinaPodError;
 use crate::pod::*;
@@ -657,9 +654,9 @@ pub unsafe trait PinaPodCompact: PinaPod {
 /// is the complete precondition for it, and this fails closed on a corrupt
 /// prefix or a short buffer exactly as a full walk would. Enabling
 /// `compact-commit-full-validation` widens the check to
-/// [`PinaPodCompact::validate`]: one full semantic walk per commit, which is
-/// what 0.4.2 did. That is a strictly stronger commit, not a weaker one, so
-/// the feature can only add coverage.
+/// [`PinaPodCompact::validate`]: one full semantic walk per commit. That is a
+/// strictly stronger commit, not a weaker one, so the feature can only add
+/// coverage.
 ///
 /// # Errors
 ///

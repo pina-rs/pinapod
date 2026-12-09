@@ -2,9 +2,8 @@ use core::mem::MaybeUninit;
 
 use crate::error::PinaPodError;
 
-/// Returns the maximum `N` value representable by a `PFX`-byte length prefix.
-///
-/// Returns `0` for invalid `PFX` values, which causes `_CAP_CHECK` to fire.
+/// Largest capacity representable by a `PFX`-byte length prefix, or `0` for
+/// unsupported widths so `_CAP_CHECK` fails at compile time.
 pub(crate) const fn max_n_for_pfx(pfx: usize) -> usize {
 	match pfx {
 		1 => u8::MAX as usize,
@@ -31,7 +30,7 @@ pub(crate) const fn max_n_for_pfx(pfx: usize) -> usize {
 /// `PFX` is the width in bytes of the length prefix or tag that precedes the payload, and it must be `1`, `2`, `4`, or `8`.<!-- {/podPrefixWidthRule} -->
 ///
 /// <!-- {=podStringCapacityRule|trim|linePrefix:"/// ":true} -->
-/// The capacity must fit that prefix: `String<255>` is valid, `String<256>` is not, and `PodString<256, 2>` restores it.<!-- {/podStringCapacityRule} -->
+/// The capacity must fit that prefix: `String<255>` (`PFX = 1`) is valid, `String<256>` is rejected at compile time, and `PodString<256, 2>` restores it with a two-byte prefix.<!-- {/podStringCapacityRule} -->
 ///
 /// The default prefix is one byte, so the [`String`](crate::String) alias is
 /// `PodString<N, 1>`. Safe accessors clamp the decoded length to `N`; call
@@ -43,7 +42,6 @@ pub struct PodString<const N: usize, const PFX: usize = 1> {
 	pub(crate) data: [MaybeUninit<u8>; N],
 }
 
-// Compile-time: PFX must be in {1,2,4,8} and N must fit in the prefix.
 impl<const N: usize, const PFX: usize> PodString<N, PFX> {
 	/// Compile-time assertion that this capacity and prefix are representable.
 	///
@@ -65,7 +63,7 @@ impl<const N: usize, const PFX: usize> PodString<N, PFX> {
 	};
 }
 
-// Compile-time layout invariants — PFX=1 (default, backward-compat).
+// Compile-time layout invariants across supported prefix widths.
 const _: () = assert!(core::mem::size_of::<PodString<0>>() == 1);
 const _: () = assert!(core::mem::size_of::<PodString<1>>() == 2);
 const _: () = assert!(core::mem::size_of::<PodString<32>>() == 33);
@@ -73,16 +71,12 @@ const _: () = assert!(core::mem::size_of::<PodString<255>>() == 256);
 const _: () = assert!(core::mem::align_of::<PodString<0>>() == 1);
 const _: () = assert!(core::mem::align_of::<PodString<32>>() == 1);
 const _: () = assert!(core::mem::align_of::<PodString<255>>() == 1);
-// Compile-time layout invariants — PFX=2.
 const _: () = assert!(core::mem::size_of::<PodString<0, 2>>() == 2);
-
 const _: () = assert!(core::mem::size_of::<PodString<100, 2>>() == 102);
 const _: () = assert!(core::mem::align_of::<PodString<0, 2>>() == 1);
-// Compile-time layout invariants — PFX=4.
 const _: () = assert!(core::mem::size_of::<PodString<0, 4>>() == 4);
 const _: () = assert!(core::mem::size_of::<PodString<100, 4>>() == 104);
 const _: () = assert!(core::mem::align_of::<PodString<0, 4>>() == 1);
-// Compile-time layout invariants — PFX=8.
 const _: () = assert!(core::mem::size_of::<PodString<0, 8>>() == 8);
 const _: () = assert!(core::mem::align_of::<PodString<0, 8>>() == 1);
 

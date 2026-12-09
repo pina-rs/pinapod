@@ -1,10 +1,10 @@
-# Discriminators and versioning
+# Discriminators and Versioning
 
-PinaPod schemas describe one value, and a real account usually stores more than a value: Solana programs prefix account data with an 8-byte account discriminator, and long-lived accounts eventually need a version tag. Neither concept belongs in the wire format itself, so PinaPod never generates or validates one automatically. The examples below all place these prefixes inside the account's bytes — at offset zero, ahead of the schema, or as the schema's first stored field — because they are part of the enclosing account representation. What stays with the program is the check: PinaPod hands back the value, and the program owns the prefix bytes and the comparison.
+PinaPod schemas describe one value. On-chain accounts typically prefix that value with an account discriminator and, for long-lived state, a schema version tag. Neither concept belongs inside PinaPod's wire format itself, so PinaPod never injects hidden headers: your program or framework owns the prefix bytes and checks them explicitly.
 
-## Read a schema after a discriminator
+## Check a discriminator before parsing
 
-`read_prefix` validates the schema over the first `Type::SIZE` bytes of a larger buffer, which is exactly the operation a prefixed account needs. Check the discriminator yourself, then read the schema from the same bytes:
+`read_prefix` validates a fixed schema over the first `Type::SIZE` bytes of a slice, making it the natural fit after splitting off a leading discriminator:
 
 ```rust
 use pinapod::PinaPod;
@@ -33,28 +33,28 @@ fn read_profile(data: &[u8]) -> Result<&ProfileZc, AccountError> {
 }
 ```
 
-The order matters: the discriminator is checked before the schema is parsed, so a mismatching account is rejected without paying for validation, and `read_prefix` never sees bytes it does not own. `split_at_checked` keeps the boundary arithmetic checked instead of slicing on an unchecked index.
+Checking the discriminator first rejects mismatched accounts before paying for schema validation, and `split_at_checked` avoids unchecked slice indexing. Use `Profile::read_exact(rest)` instead if the account format forbids trailing bytes after the payload.
 
-## Store the discriminator in the schema instead
+## Embed the discriminator as a leading field
 
-A discriminator the program writes but never changes can live in the schema as its first field. Declaring it as `[u8; 8]` keeps it on the wire at offset zero, and the derived validation alone cannot know which eight bytes are yours, so the equality check stays in program code:
+A discriminator written once at creation can also live at offset `0` inside the schema:
 
 ```rust
 #[derive(PinaPod)]
+#[pinapod(compact)]
 struct ProfileAccount {
+	#[pinapod(skip_accessor, skip_patch)]
 	discriminator: [u8; 8],
 	authority: [u8; 32],
 	display_name: pinapod::String<32>,
 }
 ```
 
-Set the discriminator inside `ProfileAccount::initialize`'s closure so it is written once at account creation. `PinaPodFixed::initialize` zeroes the destination first and validates the completed value, so a partially written account is never observable.
+Because PinaPod validation accepts any `[u8; 8]` byte pattern, always compare the stored discriminator bytes against the expected discriminator before using the account. Write the discriminator once during initialization (or let your framework write it). Marking the field `#[pinapod(skip_accessor, skip_patch)]` keeps it in storage and validation while omitting it from convenience accessors and compact patches (note that fixed schemas have no compact patch — a mutable fixed reader `&mut Zc` still exposes its companion fields directly unless wrapped by a framework). Pina marks its account discriminators this way.
 
-For frameworks this is what `skip_accessor` and `skip_patch` are for: a field marked `#[pinapod(skip_accessor, skip_patch)]` is still stored and validated, but application code cannot read it through a generated accessor or move it through a compact patch, because the framework owns those bytes. Pina marks its account discriminators exactly this way.
+## Version a schema with a leading enum
 
-## Version a schema
-
-Version the value, not the wire format: a leading `repr(u8)` enum whose variants name the layout generations, followed by the fields that generation carries. A reader dispatches on the discriminant before choosing a schema:
+Version the account type with a leading `#[repr(u8)]` enum whose variants name each schema generation:
 
 ```rust
 use pinapod::PinaPod;
@@ -80,6 +80,4 @@ struct JournalV2 {
 }
 ```
 
-`JournalVersion::read_prefix` consumes and validates the first byte, and `read_prefix` again on the remaining bytes parses whichever body the version names. Because every generation keeps its own `SIZE` and validation, an unknown future version is an `InvalidDiscriminant` error rather than a misparsed body — old programs reject newer accounts cleanly instead of reading them wrongly.
-
-Migrations stay ordinary program code: read the old generation, write the new one through its own initializer, and let the account's rent-exempt allocation grow with the new size. For compact schemas the patch API already models "plan the new size, then apply", which is the same lifecycle a version migration needs.
+`JournalVersion::read_prefix` validates the first byte, and the program dispatches to `JournalV1` or `JournalV2` on the remaining slice. Unknown future versions fail cleanly with `PinaPodError::InvalidDiscriminant` instead of misparsing bytes. When building with Pina, Pina's managed ABI migrations automate version envelopes, transitions, and compatibility checks on top of this pattern.

@@ -1,6 +1,16 @@
-# Matches the Pina workspace convention. `before = 0` starts provider content on
-# the line after the opening tag, and `after = false` ends it inline with the
-# closing tag, so a `///`-prefixed block reads as an unbroken rustdoc chain.
+# Keep synchronized blocks canonical under dprint so `docs:sync` and `lint:format`
+# never disagree over table padding or wrapping.
+[[formatters]]
+command = "dprint fmt --stdin \"{{ filePath }}\""
+patterns = ["**/*.md", "**/*.rs"]
+ignore = ["**/*.t.md"]
+
+# `before = 0` starts provider content on the line after the opening tag, and
+# `after = false` ends it inline with the closing tag, so a `///`-prefixed block
+# reads as an unbroken rustdoc chain.
 [padding]
 before = 0
 after = false
+
+[data]
+cargo = "Cargo.toml"

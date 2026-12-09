@@ -1,55 +1,64 @@
-# Migrate Pina
+# Framework Integration
 
-Pina and PinaPod can be developed in parallel, but they cannot merge in either order. The Pina change depends on the final PinaPod v0.2 API. Merge and publish PinaPod first, then point Pina at the published release.
+PinaPod is designed to sit cleanly underneath a Solana program framework such as [Pina](https://pina.rs/) without forcing duplicate derive macros, leaked internal helpers, or conflicting validation boundaries.
 
-## Keep both pull requests usable during development
+## Re-exporting PinaPod through a framework
 
-During development, use a local path override in the Pina worktree. This lets Pina compile against every PinaPod API change without publishing an intermediate crate.
+Direct consumers can rename the `pinapod` dependency in `Cargo.toml` and `#[derive(PinaPod)]` resolves it automatically. When a framework re-exports `pinapod` under its own namespace, pass `crate = ...` and optionally `no_inherent`:
 
-Before the Pina pull request merges:
+```rust
+#[derive(pina::PinaPod)]
+#[pinapod(crate = pina::pinapod, no_inherent)]
+struct FrameworkAccount {
+	#[pinapod(skip_accessor, skip_patch)]
+	discriminator: [u8; 8],
+	authority: [u8; 32],
+	amount: u64,
+}
+```
 
-1. Merge the PinaPod pull request after its native, Miri, Kani, documentation, security, and benchmark checks pass.
-2. Publish `pinapod-derive` and `pinapod` v0.2 in dependency order.
-3. Replace the Pina path override with the released `pinapod = "0.2"` dependency.
-4. Regenerate all Pina clients and documentation.
-5. Run the complete Pina workspace and example suites.
-6. Merge the Pina pull request.
+### Struct options
 
-This order keeps both `main` branches buildable. It also gives Pina's lockfile a published PinaPod source instead of a temporary branch revision.
+<!-- {=podDeriveStructOptions} -->
 
-## Update every machine consumer of the derive name
+- `compact` — generate a compact layout with a fixed header and packed dynamic tails. Without it, the schema uses a fixed layout of `Type::SIZE` bytes.
+- `no_inherent` — suppress inherent schema helper methods so an enclosing framework can expose account-aware methods with the same names while keeping all `PinaPodFixed` / `PinaPodCompact` trait implementations. Structs only.
+- `crate = path::to::pinapod` — override the resolved `pinapod` crate path when re-exporting `PinaPod` through another crate.
 
-The rename to `PinaPod` affects code that reads or writes Rust source. Update these Pina components together:
+<!-- {/podDeriveStructOptions} -->
 
-- Account, instruction, and event macros that inject the derive.
-- Source parsing that discovers derived enums.
-- Pina's public traits and PinaPod re-exports.
-- Codama Rust account and instruction renderers.
-- TypeScript codec helpers and their generated filenames.
-- Checked-in Rust, TypeScript, and Dart clients.
-- Snapshots, UI fixtures, examples, and documentation.
+### Field options
 
-A partial rename can compile the program while the CLI silently omits an enum from its IDL. Test enum discovery before relying on generated-client compilation.
+<!-- {=podDeriveFieldOptions} -->
 
-Pina's framework macros inject `#[pinapod(crate = pina::pinapod, no_inherent)]`. The crate option resolves the runtime re-export. `no_inherent` leaves method ownership with Pina's account-aware helpers while preserving the generated trait implementations.
+- `skip_accessor` — keep the field in storage and validation, but generate no convenience accessor method.
+- `skip_patch` — keep the field in compact storage and validation, but omit it from the generated patch builder. Frameworks use this for metadata such as account discriminators that application code must not overwrite.
 
-The macros mark account discriminators with `#[pinapod(skip_accessor, skip_patch)]`. The derive still stores and validates the discriminator, but application patches cannot change framework-owned bytes.
+<!-- {/podDeriveFieldOptions} -->
 
-## Lift fixed-account collection restrictions
+Suppressing inherent helpers with `no_inherent` lets the framework define account-aware methods (such as `from_account_info` or `AccountType::SIZE`) with no name collisions while still relying on `PinaPodFixed`, `PinaPodCompact`, and `size_of::<<T as PinaPodFixed>::Zc>()` generically.
 
-After Pina depends on v0.2, allow fixed accounts to contain bounded strings, vectors, options, and recursively bounded combinations. Move the old compile-fail fixtures for these fields to pass fixtures.
+## Keep one validation boundary
 
-Pina must calculate a generic fixed representation with `size_of::<<T as PinaPodFixed>::Zc>()`. Its account-aware API can expose that result as inherent `AccountType::SIZE`. It must not recalculate nested sizes from syntax or accept capacity from an untrusted documentation string.
+Split responsibilities cleanly between the framework and PinaPod so bytes are never validated twice:
 
-## Use one validation boundary
+- **Framework boundary**: account ownership, program ID, account discriminator, signer and writable checks, lamport rent calculations, and Solana account reallocation.
+- **PinaPod boundary**: physical compact allocation bounds (`MIN_SIZE..=MAX_SIZE`, `TAIL_ALIGNMENT`), header and tail layout checks, option tags, enum discriminants, UTF-8, and nested element validation.
 
-Pina checks account ownership, the discriminator, writable status, and Solana-specific resize and rent rules. PinaPod checks the compact allocation against the schema's minimum, maximum, and tail granularity, validates the representation, and returns the view. Do not validate with PinaPod and then call a second validating constructor.
+Mutable loaders must reject non-writable accounts before returning a mutable view, and every borrowed account-data guard must be dropped before any resize or CPI and re-borrowed afterwards.
 
-Mutable account loaders must reject a non-writable account before they return a mutable view. Drop every account-data guard before a resize or CPI, then borrow and parse the new allocation again.
+## Managing compact account resizes
 
-## Update compact accounts with one patch
+A framework can drive compact updates through `PinaPodPatch<T>` without knowing anything about the schema's fields or tail layout. Because the patch borrows only caller inputs — never account bytes — it stays live across a reallocation:
 
-Pina's resizable-account builder accepts the generated patch and manages the borrow and resize order:
+1. Borrow account data mutably and call `patch.try_update_or_len(data)?`.
+   - `Ok(Ok(encoded_len))`: the update fit and committed in a single pass. Drop the borrow and shrink the account to `encoded_len` if required.
+   - `Ok(Err(required_len))`: the account must grow first.
+2. Drop the account-data borrow and reallocate the account (adjusting rent lamports) to `required_len`.
+3. Borrow the resized slice mutably and call `patch.update(resized_data)?`.
+4. Drop the borrow.
+
+Pina exposes this complete lifecycle in one builder:
 
 <!-- {=podPinaUpdateResizableAccount} -->
 
@@ -70,32 +79,14 @@ The field is named `rent_account`, matching Pina's other reallocation builders.
 
 <!-- {/podPinaUpdateResizableAccount} -->
 
-The builder performs these steps:
+## Cross-language client parity
 
-1. Borrow and validate the current account.
-2. Calculate the patched encoded length without changing bytes.
-3. Release the borrow.
-4. Grow the allocation when required.
-5. Borrow and validate the resized account.
-6. Apply the same patch once.
-7. Release the borrow.
-8. Shrink the allocation when required.
+When a framework generates Rust, TypeScript, or Dart clients from an IDL, carry container capacities and prefix widths as structured schema metadata rather than prose. Generated codecs should enforce the exact same wire boundary as PinaPod:
 
-The patch borrows its input strings and slices. It does not borrow account data, so it can survive the resize between planning and application.
+- Reject strings or vectors exceeding their declared capacity `N`.
+- Reject length prefixes exceeding remaining buffer bytes.
+- Reject invalid UTF-8 in active string bytes.
+- Reject option tags or boolean bytes outside `0` and `1`.
+- Reject compact allocations outside `MIN_SIZE..=MAX_SIZE` or misaligned to `TAIL_ALIGNMENT`.
 
-## Keep generated clients at the same boundary
-
-Carry capacities as structured IDL data. Do not recover `N` from prose. Generated Rust, TypeScript, and Dart encoders and decoders must reject:
-
-- A string or vector above its declared capacity.
-- A length prefix that exceeds the available bytes.
-- Invalid UTF-8.
-- An option tag other than zero or one.
-- A boolean byte other than zero or one.
-- An account allocation outside the schema's compact size policy.
-
-Use shared golden and malformed fixtures across all three languages. Include `None`, `Some(empty)`, multiple unequal tails, the maximum capacity, one item over capacity, and `Vec<String<M>, N>` with different logical string lengths.
-
-## Publish the matching Pina guide
-
-The Pina pull request owns framework-specific instructions. Update its mdBook, crate readmes, source templates, examples, agent references, and migration guide before merging. Run Pina's documentation sync command after editing source templates so generated docs cannot retain the v0.1 API.
+Verify cross-language parity with shared golden and malformed byte fixtures covering `None`, `Some(empty)`, multiple unequal tails, exact capacity, one-over-capacity, and `Vec<String<M>, N>` entries of varying logical lengths.

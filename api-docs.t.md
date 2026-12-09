@@ -1,9 +1,3 @@
-<!-- {@podMdtManagedDocNote} -->
-
-This section is synchronized by `mdt` and expands from `api-docs.t.md`. Edit the provider, then run `devenv shell docs:sync`.
-
-<!-- {/podMdtManagedDocNote} -->
-
 <!-- {@podRawDecodeLenContract} -->
 
 The raw decoded length prefix.
@@ -36,13 +30,13 @@ The destination keeps its previous contents, so a rejected write is a no-op.
 
 <!-- {@podStringCapacityRule} -->
 
-The capacity must fit that prefix: `String<255>` is valid, `String<256>` is not, and `PodString<256, 2>` restores it.
+The capacity must fit that prefix: `String<255>` (`PFX = 1`) is valid, `String<256>` is rejected at compile time, and `PodString<256, 2>` restores it with a two-byte prefix.
 
 <!-- {/podStringCapacityRule} -->
 
 <!-- {@podVecCapacityRule} -->
 
-The element count must fit that prefix: `Vec<u64, 255>` is valid, `Vec<u64, 256>` is not, and `PodVec<u64, 256, 2>` restores it.
+The element count must fit that prefix: `Vec<u64, 65_535>` (`PFX = 2`) is valid, `Vec<u64, 65_536>` is rejected at compile time, and `PodVec<u64, 65_536, 4>` restores it with a four-byte prefix (or `PodVec<u64, 255, 1>` for a one-byte prefix).
 
 <!-- {/podVecCapacityRule} -->
 
