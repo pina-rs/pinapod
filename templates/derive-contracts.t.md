@@ -17,15 +17,15 @@ The derive rejects `#[pinapod(prefix = u16)]`. Prefix width belongs in the field
 
 <!-- {@podInitializeZeroingContract} -->
 
-Initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value.
+Once destination storage passes the size check, initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value (undersized or oversized slices return an error immediately without modifying their bytes).
 
 <!-- {/podInitializeZeroingContract} -->
 
 <!-- {@podContainerRecognitionRule} -->
 
-The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `Vec`, or `Option`, a path through the resolved `pinapod` dependency (including `pinapod::pod::`), or a `pina::` re-export. Every other type is treated as a fixed inline type and must implement `ZcField`.
+The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `PodString`, `Vec`, `PodVec`, or `Option`, a literal `pinapod::`, `pinapod::pod::`, or `pina::` path, or `core::option::Option` / `std::option::Option`. Every other path — including a renamed dependency alias such as `wire::String<8>` — is treated as fixed inline storage and must implement `ZcField` (import `use wire::String;` and write `String<8>` to select a dynamic tail).
 
-Because recognition matches path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`Vec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
+Because recognition matches literal path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`PodString`/`Vec`/`PodVec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
 
 <!-- {/podContainerRecognitionRule} -->
 

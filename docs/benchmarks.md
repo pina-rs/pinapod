@@ -18,7 +18,7 @@ The shared fixtures under `pinapod/benches/common/` assert byte-for-byte wire eq
 | Large tails      | 8 KiB – 256 KiB | Parse, validation-only, first/last element read, and half-to-full growth on 1,024 / 8,192 / 32,768-element `u64` tails        |
 | Unchecked floor  |              45 | Alignment-1 `bytemuck` cast over the same fixed bytes without validation, isolating the exact cost of PinaPod's safety checks |
 
-All benchmarks run on stack buffers with zero heap allocation in the hot path, and write/initialize workloads derive their inputs from runtime fixture bytes so LLVM cannot constant-fold away the stores.
+Fixed, small, and max benchmarks run on stack buffers with zero heap allocation in the hot path (the `large_grow_to_full_update` iai benchmark is an exception: its measured function allocates a `Vec` for the 8 KiB–256 KiB seed buffer, so its count includes that allocation). Fixed write and initialization workloads derive their inputs from black-boxed runtime fixture bytes so LLVM cannot constant-fold away the stores.
 
 ## Deliberate security costs
 
@@ -26,7 +26,7 @@ Several byte writes are load-bearing for soundness and privacy and must never be
 
 - Shortening a string, vector, or compact tail zeroes vacated bytes.
 - Clearing a `PodOption` zeroes its payload.
-- Fixed and compact `initialize` zero destination storage before configuration and on failure.
+- Fixed and compact `initialize` zero destination storage before configuration and on configuration or validation failure once the buffer passes the length check (a length mismatch returns an error without modifying the supplied bytes).
 - Compact `update` validates inputs and storage before mutating, runs layout validation at commit entry, and zeroes any vacated suffix.
 
 Stale-capacity disclosure is part of the threat model in [`SECURITY.md`](https://github.com/pina-rs/pinapod/blob/main/SECURITY.md); removing a zero-fill is a security regression, not an optimization.

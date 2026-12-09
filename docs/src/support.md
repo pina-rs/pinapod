@@ -4,7 +4,7 @@ PinaPod targets Solana account data, so its minimum supported Rust version (MSRV
 
 ## MSRV policy
 
-- The MSRV is pinned in `Cargo.toml` (`rust-version = "1.89.0"`) and verified by running the full test suite on that exact compiler in CI.
+- The MSRV is pinned in `Cargo.toml` (`rust-version = "1.89.0"`) and verified in CI by running the test suite on that exact compiler with `PINAPOD_UI=skip` (skipping the nightly-pinned compile-fail UI cases in `pinapod/tests/compile_contracts.rs`).
 - PinaPod raises its MSRV only when the supported Agave window moves, announced as a breaking change in the release changelog.
 - Development uses the pinned nightly in `rust-toolchain.toml` (for Miri and compile-fail UI snapshot recording), but nightly is never required for consumers: CI runs the test suite on pinned nightly, current stable, and Rust 1.89.0 (non-nightly jobs skip UI snapshots with `PINAPOD_UI=skip`).
 

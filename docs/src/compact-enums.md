@@ -45,7 +45,7 @@ The derive implements `PinaPodCompact` with:
 
 - `MIN_SIZE`: the smallest encoded variant (tag size plus the smallest payload, or just the tag size when a unit variant exists).
 - `MAX_SIZE`: the tag size plus the largest possible variant payload.
-- `TAIL_ALIGNMENT`: the greatest common divisor of valid payload byte increments.
+- `TAIL_ALIGNMENT`: always `1` for compact enums, even when a variant carries multi-byte elements such as `Vec<u16, N>`.
 
 The tag is stored in little-endian form matching the `#[repr(...)]` width (`1`, `2`, `4`, or `8` bytes).
 
@@ -76,12 +76,12 @@ match Action::read_prefix(&data[..next_len])? {
 # Ok::<(), pinapod::PinaPodError>(())
 ```
 
-Just like compact structs, compact enums expose:
+Alongside `Action::initialize`, `Action::update`, `Action::updated_len`, and `Action::read_prefix`, the generated patch (`ActionPatch`) exposes:
 
-- `updated_len(&data, &patch)` to compute the exact target size without mutating bytes.
-- `try_update_or_len(&mut data, &patch)` to update in place in one pass or return `Ok(Err(required_len))` when reallocation is needed.
-- `initialize_zeroed(&mut data, &patch)` to skip the upfront zero-fill on freshly allocated zeroed memory.
-- `diagnose(&data)` to attribute an invalid tag, prefix, UTF-8 byte, or payload element to the schema or variant field.
-- `PartialEq`, `Eq`, `Hash`, `Debug`, and `to_native()` on `<Name>Ref`.
+- `patch.updated_len(&data)` to compute the exact target size without mutating bytes.
+- `patch.try_update_or_len(&mut data)` to update in place in one pass or return `Ok(Err(required_len))` when reallocation is needed.
+- `patch.initialize_zeroed(&mut data)` to skip the upfront zero-fill on freshly allocated zeroed memory.
+
+Unlike fixed schemas and compact structs, compact enums do not generate `diagnose`, `PartialEq`/`Eq`/`Hash`/`Debug`, or `to_native()` on `<Name>Ref` — match on `<Name>Ref` variants directly.
 
 If a patch fails validation (for example, a string or vector exceeding its declared capacity), `update` and `try_update_or_len` leave the existing bytes completely unchanged.

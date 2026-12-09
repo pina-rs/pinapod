@@ -33,8 +33,8 @@
 - **Explicit read contracts**: fixed `read_exact` rejects truncated and trailing bytes; `read_prefix` validates one value at the start of a larger buffer.
 - **Zero-cost all-POD fast paths**: types where every initialized bit pattern is valid set `ZcValidate::TRIVIALLY_VALID = true`, eliminating element loops at compile time.
 - **Atomic compact updates**: `#[pinapod(compact)]` generates typed patches with checked offset arithmetic and single-pass `try_update_or_len` commits — rejected writes leave bytes untouched.
-- **Canonical zeroing**: initialization zeroes destination storage before configuration and on failure; shortening or clearing any container or compact tail zeroes vacated bytes so stale data is never disclosed.
-- **Field-attributed diagnostics**: every derived schema exposes `diagnose(&bytes)` to report the exact field and `PinaPodError` that rejected a buffer.
+- **Canonical zeroing**: fixed and compact initialization zero destination storage after verifying buffer size (and re-zero on configuration or validation failure); shortening or clearing any container or compact tail zeroes vacated bytes so stale data is never disclosed.
+- **Field-attributed diagnostics**: fixed schemas and compact structs expose `diagnose(&bytes)` to report the exact field and `PinaPodError` that rejected a buffer.
 - **`no_std` and zero default dependencies**: compiles cleanly for bare-metal and SBF targets with Rust 1.89+.
 
 <!-- {/pinapodGuarantees} -->
@@ -91,10 +91,10 @@ use pinapod::pod::PodU64;
 #[derive(PinaPod)]
 #[pinapod(compact)]
 struct Journal {
-	authority: [u8; 32],
-	revision: u64,
-	entries: Vec<u64, 1024>,
-	note: Option<String<128>>,
+	pub authority: [u8; 32],
+	pub revision: u64,
+	pub entries: Vec<u64, 1024>,
+	pub note: Option<String<128>>,
 }
 
 let mut data = vec![0_u8; Journal::MAX_SIZE];

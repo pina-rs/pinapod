@@ -37,7 +37,7 @@ Enable only what a program reads from or writes to the wire.
 | `ZcValidate`     | Checks whether initialized bytes hold a valid value; declares `TRIVIALLY_VALID`                                       |
 | `ZcElem`         | Unsafe contract: alignment 1, no padding, all bit patterns sound to borrow                                            |
 | `ZcField`        | Unsafe mapping from a native schema field type to its stored `ZcElem` pod                                             |
-| `FromZc`         | Materializes an owned native value back out of a stored pod (`to_native`)                                             |
+| `FromZc`         | Materializes an owned native value back out of a stored pod (`from_zc`)                                               |
 
 `PinaPodFixed`, `PinaPodCompact`, `ZcElem`, and `ZcField` are `unsafe` traits. Prefer `#[derive(PinaPod)]` unless implementing an audited representation extension.
 
@@ -75,7 +75,7 @@ It maps every invalid representation and every write overflow to `ProgramError::
 
 ## Field-attributed diagnostics
 
-A flat `PinaPodError` tells you _why_ a buffer failed; every derived schema also exposes `diagnose(&bytes) -> Result<(), Diagnostic>` to answer _which field_ failed:
+A flat `PinaPodError` tells you _why_ a buffer failed; fixed schemas and compact structs also expose `diagnose(&bytes) -> Result<(), Diagnostic>` to answer _which field_ failed (compact enums do not generate `diagnose`):
 
 ```rust
 match Journal::read_prefix(&account.data) {
@@ -140,9 +140,9 @@ Numeric pods also expose `get_volatile(&self)` and `set_volatile(&mut self, valu
 
 <!-- {=podContainerRecognitionRule} -->
 
-The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `Vec`, or `Option`, a path through the resolved `pinapod` dependency (including `pinapod::pod::`), or a `pina::` re-export. Every other type is treated as a fixed inline type and must implement `ZcField`.
+The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `PodString`, `Vec`, `PodVec`, or `Option`, a literal `pinapod::`, `pinapod::pod::`, or `pina::` path, or `core::option::Option` / `std::option::Option`. Every other path — including a renamed dependency alias such as `wire::String<8>` — is treated as fixed inline storage and must implement `ZcField` (import `use wire::String;` and write `String<8>` to select a dynamic tail).
 
-Because recognition matches path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`Vec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
+Because recognition matches literal path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`PodString`/`Vec`/`PodVec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
 
 <!-- {/podContainerRecognitionRule} -->
 

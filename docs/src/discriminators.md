@@ -29,11 +29,11 @@ fn read_profile(data: &[u8]) -> Result<&ProfileZc, AccountError> {
 		return Err(AccountError::WrongAccount);
 	}
 
-	Profile::read_exact(rest).map_err(AccountError::InvalidProfile)
+	Profile::read_prefix(rest).map_err(AccountError::InvalidProfile)
 }
 ```
 
-Checking the discriminator first rejects mismatched accounts before paying for schema validation, and `split_at_checked` avoids unchecked slice indexing.
+Checking the discriminator first rejects mismatched accounts before paying for schema validation, and `split_at_checked` avoids unchecked slice indexing. Use `Profile::read_exact(rest)` instead if the account format forbids trailing bytes after the payload.
 
 ## Embed the discriminator as a leading field
 
@@ -41,6 +41,7 @@ A discriminator written once at creation can also live at offset `0` inside the 
 
 ```rust
 #[derive(PinaPod)]
+#[pinapod(compact)]
 struct ProfileAccount {
 	#[pinapod(skip_accessor, skip_patch)]
 	discriminator: [u8; 8],
@@ -49,7 +50,7 @@ struct ProfileAccount {
 }
 ```
 
-Write the discriminator inside `initialize` (or let your framework write it). Marking the field `#[pinapod(skip_accessor, skip_patch)]` keeps it in storage and validation while preventing application code from mutating it through a compact patch. Pina marks its account discriminators this way.
+Because PinaPod validation accepts any `[u8; 8]` byte pattern, always compare the stored discriminator bytes against the expected discriminator before using the account. Write the discriminator once during initialization (or let your framework write it). Marking the field `#[pinapod(skip_accessor, skip_patch)]` keeps it in storage and validation while omitting it from convenience accessors and compact patches (note that fixed schemas have no compact patch — a mutable fixed reader `&mut Zc` still exposes its companion fields directly unless wrapped by a framework). Pina marks its account discriminators this way.
 
 ## Version a schema with a leading enum
 

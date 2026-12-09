@@ -28,7 +28,7 @@ Every safe constructor, container mutator, and compact patch upholds both invari
 
 <!-- {=podInitializeZeroingContract} -->
 
-Initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value.
+Once destination storage passes the size check, initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value (undersized or oversized slices return an error immediately without modifying their bytes).
 
 <!-- {/podInitializeZeroingContract} -->
 
@@ -36,7 +36,7 @@ Initialization zeroes the complete destination before configuration and validate
 - When a compact update shrinks the encoded length, PinaPod zeroes the vacated suffix.
 - Shortening or clearing a `PodString`, `PodVec`, or `PodOption` zeroes every vacated slot or inactive payload.
 
-Zeroing inactive capacity prevents stale account bytes from leaking across updates and guarantees deterministic, canonical encodings.
+Zeroing inactive capacity during these write operations prevents stale account bytes from leaking across updates. Keep validation and canonicalization distinct: safe readers do not clear or canonicalize existing storage, and an absent `PodOption` is valid even if its inactive payload contains non-zero bytes (which safe accessors never expose).
 
 ## Architectural decisions
 

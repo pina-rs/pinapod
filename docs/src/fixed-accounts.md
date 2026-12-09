@@ -47,7 +47,7 @@ Use `initialize` for arbitrary or reused storage, or `initialize_zeroed` when th
 
 <!-- {=podInitializeZeroingContract} -->
 
-Initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value.
+Once destination storage passes the size check, initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value (undersized or oversized slices return an error immediately without modifying their bytes).
 
 <!-- {/podInitializeZeroingContract} -->
 
@@ -71,9 +71,11 @@ Profile::initialize(&mut data, |profile| {
 
 `initialize` requires an exact-size slice (`data.len() == Profile::SIZE`). Running configuration before validation lets you set fields such as `Status` whose valid discriminants exclude `0` — a validating reader would reject an unconfigured zeroed buffer.
 
-`initialize_zeroed` skips the upfront `data.fill(0)` pass while preserving post-configuration validation and failure zeroing:
+`PinaPodFixed::initialize_zeroed` skips the upfront `data.fill(0)` pass while preserving post-configuration validation and failure zeroing (import `PinaPodFixed` to call it on the schema type):
 
 ```rust
+use pinapod::PinaPodFixed;
+
 let mut fresh = [0_u8; Profile::SIZE];
 Profile::initialize_zeroed(&mut fresh, |profile| {
 	profile.status = Status::Active.into();

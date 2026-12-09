@@ -33,6 +33,6 @@ CI also runs the Kani proof suite and the Valgrind/iai-callgrind instruction-cou
 
 1. Merging a pull request with a `.changeset/*.md` file triggers `release-pr.yml`, which opens or updates the `chore(release): prepare release` pull request (never auto-merged).
 2. Merging the release pull request creates the `pinapod/v*` tag and draft GitHub release, then dispatches `publish.yml` to publish `pinapod-derive` and `pinapod` in dependency order via GitHub OIDC trusted publishing.
-3. The `docs-pages.yml` workflow builds the mdBook and Rust API docs (`-D warnings`) on `main` and release tags, publishing to GitHub Pages when both pass.
+3. The `docs-pages.yml` workflow builds the mdBook and Rust API docs (`-D warnings`) on pushes to `main` when documentation-related paths change (plus on published `pinapod/v*` releases and manual dispatches), publishing to GitHub Pages when both pass.
 
 When coordinating a breaking PinaPod change with Pina, merge and publish PinaPod first, then update Pina's dependency to the released crate version.

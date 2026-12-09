@@ -33,9 +33,9 @@
 //! # Container fields
 //!
 //! <!-- {=podContainerRecognitionRule|trim|linePrefix:"//! ":true} -->
-//! The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `Vec`, or `Option`, a path through the resolved `pinapod` dependency (including `pinapod::pod::`), or a `pina::` re-export. Every other type is treated as a fixed inline type and must implement `ZcField`.
+//! The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `PodString`, `Vec`, `PodVec`, or `Option`, a literal `pinapod::`, `pinapod::pod::`, or `pina::` path, or `core::option::Option` / `std::option::Option`. Every other path — including a renamed dependency alias such as `wire::String<8>` — is treated as fixed inline storage and must implement `ZcField` (import `use wire::String;` and write `String<8>` to select a dynamic tail).
 //!
-//! Because recognition matches path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`Vec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.<!-- {/podContainerRecognitionRule} -->
+//! Because recognition matches literal path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`PodString`/`Vec`/`PodVec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.<!-- {/podContainerRecognitionRule} -->
 //!
 //! <!-- {=podPrefixAttributeRejection|trim|linePrefix:"//! ":true} -->
 //! The derive rejects `#[pinapod(prefix = u16)]`. Prefix width belongs in the field type, so the declaration shows the exact wire representation and preserves the width through nested fields.<!-- {/podPrefixAttributeRejection} -->
@@ -102,14 +102,18 @@ mod type_map;
 /// # Generated surface
 ///
 /// The derive generates an inherent `impl` with schema helpers, plus the `pinapod` trait
-/// implementations for the chosen layout. A fixed schema gets `SIZE`, `read_exact`,
-/// `read_prefix`, `validate_exact`, `validate_prefix`, `initialize`, `initialize_zeroed`,
-/// and `diagnose`; a compact schema gets its size constants, reader, `diagnose`, and
-/// atomic `*Patch` methods (`updated_len`, `try_update_or_len`, `update`, `initialize`,
-/// `initialize_zeroed`).
+/// implementations for the chosen layout. A fixed schema gets inherent `SIZE`,
+/// `read_exact`, `read_exact_mut`, `read_prefix`, `read_prefix_mut`, `validate_exact`,
+/// `validate_prefix`, `initialize`, and `diagnose` methods (with `initialize_zeroed`
+/// available through the `PinaPodFixed` trait). A compact schema gets its size
+/// constants, `read_prefix`, and atomic `*Patch` methods (`updated_len`,
+/// `try_update_or_len`, `update`, `initialize`, `initialize_zeroed`); compact structs
+/// also expose `diagnose`.
 ///
-/// Generated companions and compact views conditionally implement `PartialEq`, `Eq`,
-/// `Hash`, and `Debug` over active content plus `to_native()` via `FromZc`.
+/// Fixed companions and compact struct `*Ref` views conditionally implement `PartialEq`,
+/// `Eq`, `Hash`, and `Debug` over active content plus `to_native()` via `FromZc`.
+/// Compact enum `*Ref` views expose their validated variants directly and do not
+/// generate `diagnose`, `PartialEq`, `Eq`, `Hash`, `Debug`, or `to_native()`.
 #[proc_macro_derive(PinaPod, attributes(pinapod))]
 pub fn derive_pina_pod(input: TokenStream) -> TokenStream {
 	derive(input)

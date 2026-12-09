@@ -113,7 +113,7 @@ The patch borrows only caller inputs — never account data — and keeps header
 When an update may already fit inside the current allocation (in-place edits or shrinks), call `try_update_or_len`. It validates the existing bytes, checks all patch inputs, and commits in a single pass when the result fits — returning `Ok(Ok(new_len))`. If the buffer must grow first, it leaves `account_data` untouched and returns `Ok(Err(required_len))`:
 
 ```rust
-match Journal::try_update_or_len(account_data, &patch)? {
+match patch.try_update_or_len(account_data)? {
 	Ok(encoded_len) => {
 		// Updated in place; shrink account to `encoded_len` if desired.
 	}
@@ -144,7 +144,7 @@ If preflight fails, the destination bytes remain untouched. If the new value is 
 
 ## Initialize new storage
 
-Use `initialize` (or `initialize_zeroed` for freshly zeroed allocations) with a patch that sets every required field:
+Use `Journal::initialize(account_data, &patch)` (or `patch.initialize_zeroed(account_data)` for freshly zeroed allocations) with a patch that sets every required field:
 
 ```rust
 let labels = [
@@ -165,7 +165,7 @@ let encoded_len = Journal::initialize(account_data, &patch)?;
 
 <!-- {=podInitializeZeroingContract} -->
 
-Initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value.
+Once destination storage passes the size check, initialization zeroes the complete destination before configuration and validates the finished representation once. If configuration or validation fails, it zeroes the destination again, so a rejected initialization leaves canonical zero bytes rather than a partial value (undersized or oversized slices return an error immediately without modifying their bytes).
 
 <!-- {/podInitializeZeroingContract} -->
 

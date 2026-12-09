@@ -79,8 +79,8 @@ struct FrameworkAccount {
 For a fixed struct named `Balance`, the derive generates:
 
 - `BalanceZc`, an alignment-one representation with mapped pod fields, conditional `PartialEq`, `Eq`, `Hash`, `Debug`, and `to_native()` materialization.
-- `PinaPod` and `PinaPodFixed` trait implementations.
-- Inherent `Balance::SIZE` (calculated with `size_of::<BalanceZc>()`) plus forwarding `read_exact`, `read_prefix`, `validate_exact`, `validate_prefix`, `initialize`, `initialize_zeroed`, and `diagnose` methods.
+- `PinaPod` and `PinaPodFixed` trait implementations (including `PinaPodFixed::initialize_zeroed`, callable with `use pinapod::PinaPodFixed;` or `<Balance as PinaPodFixed>::initialize_zeroed(...)`).
+- Inherent `Balance::SIZE` (calculated with `size_of::<BalanceZc>()`) plus forwarding `read_exact`, `read_exact_mut`, `read_prefix`, `read_prefix_mut`, `validate_exact`, `validate_prefix`, `initialize`, and `diagnose` methods.
 - Recursive `ZcValidate` (with compile-time `TRIVIALLY_VALID`), `ZcElem`, `ZcField`, and `FromZc` implementations.
 
 For a unit enum with `#[repr(u8)]`, `#[repr(u16)]`, `#[repr(u32)]`, or `#[repr(u64)]`, the derive generates a transparent companion that checks compiler-evaluated discriminants and converts to and from the native enum.
@@ -89,7 +89,7 @@ For a unit enum with `#[repr(u8)]`, `#[repr(u16)]`, `#[repr(u32)]`, or `#[repr(u
 
 Add `#[pinapod(compact)]` on a struct or `#[repr(u8|u16|u32|u64)]` enum to select the compact layout.
 
-For a compact struct, the derive generates an alignment-one header, a validated borrowed `*Ref` reader (with value traits and `to_native()`), an atomic `*Patch` builder supporting `updated_len`, `update`, `try_update_or_len`, `initialize`, and `initialize_zeroed`, plus `diagnose`. Dynamic length metadata and internal edit state stay private.
+For a compact struct, the derive generates an alignment-one header, a validated borrowed `*Ref` reader (with conditional `PartialEq`, `Eq`, `Hash`, `Debug`, and `to_native()`), an atomic `*Patch` builder supporting `updated_len`, `update`, `try_update_or_len`, `initialize`, and `initialize_zeroed`, plus `diagnose`. Dynamic length metadata and internal edit state stay private.
 
 Compact struct fields support these forms:
 
@@ -104,15 +104,15 @@ Compact struct fields support these forms:
 
 <!-- {/podCompactFieldGrammar} -->
 
-A compact struct can contain multiple dynamic tails and const-generic capacities. Compact enums support unit variants, fixed `PinaPodFixed` payloads, `String<N>` payloads, and `Vec<T, N>` payloads. Unsupported dynamic nesting produces a compile error that lists the accepted forms.
+A compact struct can contain multiple dynamic tails and const-generic capacities. Compact enums support unit variants, fixed `PinaPodFixed` payloads, `String<N>` payloads, and `Vec<T, N>` payloads; their `*Ref` views expose the validated variant payloads directly (without `diagnose`, `PartialEq`/`Eq`/`Hash`/`Debug`, or `to_native()`). Unsupported dynamic nesting produces a compile error that lists the accepted forms.
 
 ## Container recognition and prefix widths
 
 <!-- {=podContainerRecognitionRule} -->
 
-The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `Vec`, or `Option`, a path through the resolved `pinapod` dependency (including `pinapod::pod::`), or a `pina::` re-export. Every other type is treated as a fixed inline type and must implement `ZcField`.
+The derive classifies a field as a dynamic container when it is spelled as an unqualified `String`, `PodString`, `Vec`, `PodVec`, or `Option`, a literal `pinapod::`, `pinapod::pod::`, or `pina::` path, or `core::option::Option` / `std::option::Option`. Every other path — including a renamed dependency alias such as `wire::String<8>` — is treated as fixed inline storage and must implement `ZcField` (import `use wire::String;` and write `String<8>` to select a dynamic tail).
 
-Because recognition matches path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`Vec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
+Because recognition matches literal path segments, avoid naming a local module `pinapod` or `pina` with custom `String`/`PodString`/`Vec`/`PodVec`/`Option` types, or reference them via an unambiguous path. A type name alone never grants a built-in mapping: a caller-local `struct i8(bool)` still fails to compile as a schema field.
 
 <!-- {/podContainerRecognitionRule} -->
 

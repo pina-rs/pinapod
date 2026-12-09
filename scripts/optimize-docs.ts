@@ -1435,12 +1435,13 @@ if(popup.style.display==="block"&&!toggle.contains(e.target)&&!popup.contains(e.
 });
 document.addEventListener("keydown",e=>{
 if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||!popup.contains(e.target)){return;}
-const li=document.activeElement&&document.activeElement.parentElement;
+const visible=Array.from(popup.querySelectorAll("button.theme")).filter(b=>b.offsetParent!==null&&getComputedStyle(b).display!=="none");
+const idx=visible.indexOf(document.activeElement);
 if(e.key==="Escape"){e.preventDefault();hide();}
-else if(e.key==="ArrowUp"&&li&&li.previousElementSibling){e.preventDefault();li.previousElementSibling.querySelector("button").focus();}
-else if(e.key==="ArrowDown"&&li&&li.nextElementSibling){e.preventDefault();li.nextElementSibling.querySelector("button").focus();}
-else if(e.key==="Home"){e.preventDefault();const f=popup.querySelector("li:first-child button");if(f){f.focus();}}
-else if(e.key==="End"){e.preventDefault();const l=popup.querySelector("li:last-child button");if(l){l.focus();}}
+else if(e.key==="ArrowUp"&&idx>0){e.preventDefault();visible[idx-1].focus();}
+else if(e.key==="ArrowDown"&&idx>=0&&idx+1<visible.length){e.preventDefault();visible[idx+1].focus();}
+else if(e.key==="Home"&&visible.length){e.preventDefault();visible[0].focus();}
+else if(e.key==="End"&&visible.length){e.preventDefault();visible[visible.length-1].focus();}
 });
 })();
 
