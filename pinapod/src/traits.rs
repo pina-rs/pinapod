@@ -342,35 +342,55 @@ pub unsafe fn copy_nonoverlapping_fast(src: *const u8, dst: *mut u8, len: usize)
 		if len >= 8 {
 			// SAFETY: `8 <= len <= 16`, so `[0..8]` and `[len-8..len]` cover
 			// `[0..len]` strictly within both buffers, and `src`/`dst` do not overlap.
+			// `[MaybeUninit<u8>; 8]` has alignment 1 and preserves uninitialized bytes.
 			unsafe {
-				let first = (src as *const u64).read_unaligned();
-				let last = (src.add(len - 8) as *const u64).read_unaligned();
-				(dst as *mut u64).write_unaligned(first);
-				(dst.add(len - 8) as *mut u64).write_unaligned(last);
+				let first = src.cast::<[core::mem::MaybeUninit<u8>; 8]>().read();
+				let last = src
+					.add(len - 8)
+					.cast::<[core::mem::MaybeUninit<u8>; 8]>()
+					.read();
+				dst.cast::<[core::mem::MaybeUninit<u8>; 8]>().write(first);
+				dst.add(len - 8)
+					.cast::<[core::mem::MaybeUninit<u8>; 8]>()
+					.write(last);
 			}
 			return;
 		}
 
 		if len >= 4 {
 			// SAFETY: `4 <= len < 8`, so `[0..4]` and `[len-4..len]` cover `[0..len]`.
+			// `[MaybeUninit<u8>; 4]` has alignment 1 and preserves uninitialized bytes.
 			unsafe {
-				let first = (src as *const u32).read_unaligned();
-				let last = (src.add(len - 4) as *const u32).read_unaligned();
-				(dst as *mut u32).write_unaligned(first);
-				(dst.add(len - 4) as *mut u32).write_unaligned(last);
+				let first = src.cast::<[core::mem::MaybeUninit<u8>; 4]>().read();
+				let last = src
+					.add(len - 4)
+					.cast::<[core::mem::MaybeUninit<u8>; 4]>()
+					.read();
+				dst.cast::<[core::mem::MaybeUninit<u8>; 4]>().write(first);
+				dst.add(len - 4)
+					.cast::<[core::mem::MaybeUninit<u8>; 4]>()
+					.write(last);
 			}
 			return;
 		}
 
 		// SAFETY: `1 <= len <= 3`, so offsets `0`, `len >> 1`, and `len - 1`
 		// are all `< len` and cover every byte in `[0..len]`.
+		// `MaybeUninit<u8>` preserves uninitialized bytes.
 		unsafe {
-			let first = *src;
-			let mid = *src.add(len >> 1);
-			let last = *src.add(len - 1);
-			*dst = first;
-			*dst.add(len >> 1) = mid;
-			*dst.add(len - 1) = last;
+			let first = src.cast::<core::mem::MaybeUninit<u8>>().read();
+			let mid = src
+				.add(len >> 1)
+				.cast::<core::mem::MaybeUninit<u8>>()
+				.read();
+			let last = src.add(len - 1).cast::<core::mem::MaybeUninit<u8>>().read();
+			dst.cast::<core::mem::MaybeUninit<u8>>().write(first);
+			dst.add(len >> 1)
+				.cast::<core::mem::MaybeUninit<u8>>()
+				.write(mid);
+			dst.add(len - 1)
+				.cast::<core::mem::MaybeUninit<u8>>()
+				.write(last);
 		}
 		return;
 	}

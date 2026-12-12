@@ -1719,6 +1719,7 @@ fn generate_patch(
 	let struct_name = &schema.name;
 	let patch_lifetime = fresh_lifetime(&schema.generics, "__pinapod_patch");
 	let call_lifetime = fresh_lifetime(&schema.generics, "__pinapod_call");
+	let write_offset_ident = fresh_ident(&schema.generics, "__pinapod_write_offset");
 	let patch_generics = generics_with_lifetime(&schema.generics, &patch_lifetime);
 	let (patch_impl_generics, patch_ty_generics, patch_where_clause) =
 		patch_generics.split_for_impl();
@@ -1922,11 +1923,11 @@ fn generate_patch(
 							unsafe {
 								pinapod::traits::copy_nonoverlapping_fast(
 									value.as_ptr(),
-									__buf_ptr.add(__write_offset),
+									__buf_ptr.add(#write_offset_ident),
 									__len,
 								);
 							}
-							__write_offset += __len;
+							#write_offset_ident += __len;
 						}
 					}
 				});
@@ -2020,11 +2021,11 @@ fn generate_patch(
 							unsafe {
 								pinapod::traits::copy_nonoverlapping_fast(
 									value.as_ptr() as *const u8,
-									__buf_ptr.add(__write_offset),
+									__buf_ptr.add(#write_offset_ident),
 									__byte_len,
 								);
 							}
-							__write_offset += __byte_len;
+							#write_offset_ident += __byte_len;
 						}
 					}
 				});
@@ -2115,7 +2116,7 @@ fn generate_patch(
 				});
 				let write_pfx = write_ptr_prefix_stmt(
 					quote! { __buf_ptr },
-					quote! { __write_offset },
+					quote! { #write_offset_ident },
 					*pfx,
 					quote! { __len },
 				);
@@ -2127,12 +2128,12 @@ fn generate_patch(
 							if __len > 0 {
 								pinapod::traits::copy_nonoverlapping_fast(
 									value.as_ptr(),
-									__buf_ptr.add(__write_offset + #pfx),
+									__buf_ptr.add(#write_offset_ident + #pfx),
 									__len,
 								);
 							}
 						}
-						__write_offset += #pfx + __len;
+						#write_offset_ident += #pfx + __len;
 					}
 				});
 			}
@@ -2234,7 +2235,7 @@ fn generate_patch(
 				});
 				let write_pfx = write_ptr_prefix_stmt(
 					quote! { __buf_ptr },
-					quote! { __write_offset },
+					quote! { #write_offset_ident },
 					*pfx,
 					quote! { __count },
 				);
@@ -2247,12 +2248,12 @@ fn generate_patch(
 							if __byte_len > 0 {
 								pinapod::traits::copy_nonoverlapping_fast(
 									value.as_ptr() as *const u8,
-									__buf_ptr.add(__write_offset + #pfx),
+									__buf_ptr.add(#write_offset_ident + #pfx),
 									__byte_len,
 								);
 							}
 						}
-						__write_offset += #pfx + __byte_len;
+						#write_offset_ident += #pfx + __byte_len;
 					}
 				});
 			}
@@ -2316,6 +2317,19 @@ fn generate_patch(
 		quote! { #last_new_off + #last_new_len }
 	} else {
 		quote! { core::mem::size_of::<#header_ty>() }
+	};
+
+	let init_payload_block = if init_tail_payload_writes.is_empty() {
+		quote! { core::mem::size_of::<#header_ty>() }
+	} else {
+		quote! {
+			{
+				let mut #write_offset_ident = core::mem::size_of::<#header_ty>();
+				let __buf_ptr = data.as_mut_ptr();
+				#( #init_tail_payload_writes )*
+				#write_offset_ident
+			}
+		}
 	};
 
 	let inherent = if schema.no_inherent {
@@ -2540,14 +2554,7 @@ fn generate_patch(
 					#( #init_tail_header_writes )*
 				}
 
-				let encoded_len = {
-					#[allow(unused_mut)]
-					let mut __write_offset = core::mem::size_of::<#header_ty>();
-					let __buf_ptr = data.as_mut_ptr();
-					let _ = __buf_ptr;
-					#( #init_tail_payload_writes )*
-					__write_offset
-				};
+				let encoded_len = #init_payload_block;
 
 				// Same preflight-versus-commit consistency guard as `update`; a
 				// mismatch here also means the destination no longer holds what
@@ -3371,6 +3378,21 @@ fn fresh_lifetime(generics: &syn::Generics, base: &str) -> syn::Lifetime {
 	syn::Lifetime::new(&format!("'{candidate}"), proc_macro2::Span::call_site())
 }
 
+fn fresh_ident(generics: &syn::Generics, base: &str) -> syn::Ident {
+	let mut candidate = base.to_owned();
+	let mut suffix = 0_u32;
+
+	while generics
+		.const_params()
+		.any(|parameter| parameter.ident == candidate)
+	{
+		suffix += 1;
+		candidate = format!("{base}_{suffix}");
+	}
+
+	syn::Ident::new(&candidate, proc_macro2::Span::call_site())
+}
+
 fn generic_marker_tokens(generics: &syn::Generics) -> (TokenStream, TokenStream) {
 	let marker_types: Vec<TokenStream> = generics
 		.params
@@ -3909,5 +3931,28 @@ mod tests {
 		assert!(generated.contains("__old_encoded_immutable_note"));
 		assert!(generated.contains("IntoPodOption"));
 		assert!(generated.contains("IntoPodArray"));
+	}
+
+	#[test]
+	fn generated_compact_avoids_const_param_cursor_collisions() {
+		let header_only: syn::DeriveInput = syn::parse_quote! {
+			#[pinapod(compact)]
+			struct HeaderOnly<const __write_offset: usize> {
+				bytes: [u8; __write_offset],
+			}
+		};
+		let header_schema = Schema::parse(&header_only).unwrap();
+		let header_generated = generate(&header_schema).to_string();
+		assert!(!header_generated.contains("__pinapod_write_offset"));
+
+		let colliding_tail: syn::DeriveInput = syn::parse_quote! {
+			#[pinapod(compact)]
+			struct TailCursor<const __pinapod_write_offset: usize> {
+				label: pinapod::String<__pinapod_write_offset>,
+			}
+		};
+		let tail_schema = Schema::parse(&colliding_tail).unwrap();
+		let tail_generated = generate(&tail_schema).to_string();
+		assert!(tail_generated.contains("__pinapod_write_offset_1"));
 	}
 }

@@ -1256,6 +1256,22 @@ struct CompactHeaderOnlyUpdate {
 	pub active: bool,
 }
 
+mod const_cursor_collision {
+	#![allow(dead_code, non_upper_case_globals)]
+
+	#[derive(pinapod::PinaPod)]
+	#[pinapod(compact)]
+	pub struct HeaderOnlyConstCursorCollision<const __write_offset: usize> {
+		pub seq: u64,
+	}
+
+	#[derive(pinapod::PinaPod)]
+	#[pinapod(compact)]
+	pub struct TailConstCursorCollision<const __pinapod_write_offset: usize> {
+		pub label: pinapod::String<__pinapod_write_offset>,
+	}
+}
+
 #[test]
 fn compact_fused_update_shifts_skip_patch_and_handles_tail_free_schemas() {
 	// Populate a trailing `skip_patch` tail by hand in valid wire format so
@@ -1331,4 +1347,37 @@ fn compact_fused_update_shifts_skip_patch_and_handles_tail_free_schemas() {
 	let hdr_view = CompactHeaderOnlyUpdate::read_prefix(&hdr_buf).unwrap();
 	assert_eq!(hdr_view.seq.get(), 99);
 	assert!(hdr_view.active.get());
+
+	// Const generic names matching historical/default cursor identifiers must compile and initialize.
+	let mut h_buf = [0u8; 8];
+	let h_len = const_cursor_collision::HeaderOnlyConstCursorCollision::<8>::initialize(
+		&mut h_buf,
+		&const_cursor_collision::HeaderOnlyConstCursorCollisionPatch::<8>::new().seq(42),
+	)
+	.unwrap();
+	assert_eq!(h_len, 8);
+	assert_eq!(
+		const_cursor_collision::HeaderOnlyConstCursorCollision::<8>::read_prefix(&h_buf)
+			.unwrap()
+			.seq
+			.get(),
+		42
+	);
+
+	let mut t_buf = vec![0u8; const_cursor_collision::TailConstCursorCollision::<8>::MAX_SIZE];
+	let t_len = const_cursor_collision::TailConstCursorCollision::<8>::initialize(
+		&mut t_buf,
+		&const_cursor_collision::TailConstCursorCollisionPatch::<8>::new().label("hello"),
+	)
+	.unwrap();
+	assert_eq!(
+		t_len,
+		const_cursor_collision::TailConstCursorCollision::<8>::HEADER_SIZE + 5
+	);
+	assert_eq!(
+		const_cursor_collision::TailConstCursorCollision::<8>::read_prefix(&t_buf[..t_len])
+			.unwrap()
+			.label(),
+		"hello"
+	);
 }

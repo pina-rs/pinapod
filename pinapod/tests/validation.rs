@@ -634,4 +634,29 @@ fn copy_nonoverlapping_fast_copies_exact_bytes_across_all_lengths() {
 	let mut pod_str = pinapod::PodString::<16>::default();
 	pod_str.try_set("hello").unwrap();
 	assert_eq!(pod_str.try_as_str(), Ok("hello"));
+
+	// Copying buffers with uninitialized bytes must be sound (verified under Miri)
+	// and preserve all initialized bytes at their exact offsets.
+	for len in 0..=20 {
+		let mut src = [core::mem::MaybeUninit::<u8>::uninit(); 20];
+		let mut dst = [core::mem::MaybeUninit::<u8>::uninit(); 20];
+		for idx in (0..len).step_by(2) {
+			src[idx].write((idx as u8).wrapping_add(0x41));
+		}
+
+		// SAFETY: `src` and `dst` are distinct stack arrays of 20 bytes (`len <= 20`).
+		unsafe {
+			pinapod::traits::copy_nonoverlapping_fast(
+				src.as_ptr().cast::<u8>(),
+				dst.as_mut_ptr().cast::<u8>(),
+				len,
+			);
+		}
+
+		for idx in (0..len).step_by(2) {
+			// SAFETY: Even indices `< len` were initialized in `src` and copied to `dst`.
+			let byte = unsafe { dst[idx].assume_init() };
+			assert_eq!(byte, (idx as u8).wrapping_add(0x41));
+		}
+	}
 }
