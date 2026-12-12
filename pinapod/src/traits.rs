@@ -169,6 +169,218 @@ impl ZcValidate for PodBool {
 	}
 }
 
+const HIGH_BITS_64: u64 = 0x8080_8080_8080_8080;
+const HIGH_BITS_32: u32 = 0x8080_8080;
+
+/// Fast branch-minimal SWAR ASCII check for slices shorter than 8 bytes.
+#[inline(always)]
+fn is_ascii_fast_lt_8(bytes: &[u8]) -> bool {
+	if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+		let acc = u32::from_ne_bytes(*first) | u32::from_ne_bytes(*last);
+		return (acc & HIGH_BITS_32) == 0;
+	}
+
+	let len = bytes.len();
+	if len == 0 {
+		return true;
+	}
+
+	let acc = bytes[0] | bytes[len - 1] | bytes[len >> 1];
+	(acc & 0x80) == 0
+}
+
+#[inline(always)]
+fn chunk16_or(chunk: &[u8; 16]) -> u64 {
+	let (chunks, _) = chunk.as_chunks::<8>();
+	u64::from_ne_bytes(chunks[0]) | u64::from_ne_bytes(chunks[1])
+}
+
+#[inline(always)]
+fn chunk32_or(chunk: &[u8; 32]) -> u64 {
+	let (chunks, _) = chunk.as_chunks::<8>();
+	u64::from_ne_bytes(chunks[0])
+		| u64::from_ne_bytes(chunks[1])
+		| u64::from_ne_bytes(chunks[2])
+		| u64::from_ne_bytes(chunks[3])
+}
+
+#[inline(never)]
+fn is_ascii_fast_long(bytes: &[u8]) -> bool {
+	let mut acc = 0u64;
+	let mut rest = bytes;
+
+	while let Some((chunk, tail)) = rest.split_first_chunk::<16>() {
+		acc |= chunk16_or(chunk);
+		rest = tail;
+	}
+
+	if let Some((first, last)) = rest.first_chunk::<8>().zip(rest.last_chunk::<8>()) {
+		acc |= u64::from_ne_bytes(*first) | u64::from_ne_bytes(*last);
+		return (acc & HIGH_BITS_64) == 0;
+	}
+
+	(acc & HIGH_BITS_64) == 0 && is_ascii_fast_lt_8(rest)
+}
+
+/// Fast alignment-free SWAR ASCII check specialized for a known upper bound `MAX`.
+///
+/// Pure ASCII (`byte < 0x80`) is a strict subset of valid UTF-8. Using fixed-width
+/// overlapping `u64` chunks for `len <= 64` and gating wider tiers on `MAX` prevents
+/// LLVM from emitting loop/vectorization prologues for small bounded strings while
+/// remaining exact even if a caller passes a slice longer than `MAX`.
+#[inline(always)]
+fn is_ascii_fast_max<const MAX: usize>(bytes: &[u8]) -> bool {
+	let (Some(first8), Some(last8)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) else {
+		return is_ascii_fast_lt_8(bytes);
+	};
+
+	if bytes.len() <= 16 {
+		let acc = u64::from_ne_bytes(*first8) | u64::from_ne_bytes(*last8);
+		return (acc & HIGH_BITS_64) == 0;
+	}
+
+	if MAX > 16 && bytes.len() <= 32 {
+		// SAFETY: `16 < bytes.len() <= 32`, and `[u8; 16]` has alignment 1, so
+		// `[0..16]` and `[len-16..len]` are in bounds and cover `[0..len]`.
+		let (first, last) = unsafe {
+			let ptr = bytes.as_ptr();
+			(
+				&*(ptr as *const [u8; 16]),
+				&*(ptr.add(bytes.len() - 16) as *const [u8; 16]),
+			)
+		};
+		let acc = chunk16_or(first) | chunk16_or(last);
+		return (acc & HIGH_BITS_64) == 0;
+	}
+
+	if MAX > 32 && bytes.len() <= 64 {
+		// SAFETY: `MAX > 32` implies `MAX > 16`, so the branch above already
+		// handled `bytes.len() <= 32`. Thus `32 < bytes.len() <= 64`, and
+		// `[0..32]` and `[len-32..len]` are in bounds and cover `[0..len]`.
+		let (first, last) = unsafe {
+			let ptr = bytes.as_ptr();
+			(
+				&*(ptr as *const [u8; 32]),
+				&*(ptr.add(bytes.len() - 32) as *const [u8; 32]),
+			)
+		};
+		let acc = chunk32_or(first) | chunk32_or(last);
+		return (acc & HIGH_BITS_64) == 0;
+	}
+
+	is_ascii_fast_long(bytes)
+}
+
+#[cold]
+#[inline(never)]
+fn validate_from_utf8_slow(bytes: &[u8]) -> Result<(), PinaPodError> {
+	if core::str::from_utf8(bytes).is_err() {
+		return Err(PinaPodError::InvalidUtf8);
+	}
+
+	Ok(())
+}
+
+/// Validate that `bytes` is valid UTF-8, taking an inline ASCII fast path
+/// specialized for a declared maximum byte length `MAX` and falling back to
+/// `core::str::from_utf8` for multi-byte sequences.
+#[doc(hidden)]
+#[inline(always)]
+pub fn validate_from_utf8_max<const MAX: usize>(bytes: &[u8]) -> Result<(), PinaPodError> {
+	if is_ascii_fast_max::<MAX>(bytes) {
+		return Ok(());
+	}
+
+	validate_from_utf8_slow(bytes)
+}
+
+/// Validate that `bytes` is valid UTF-8, taking an inline ASCII fast path and
+/// falling back to `core::str::from_utf8` for multi-byte sequences.
+#[doc(hidden)]
+#[inline(always)]
+pub fn validate_from_utf8(bytes: &[u8]) -> Result<(), PinaPodError> {
+	validate_from_utf8_max::<{ usize::MAX }>(bytes)
+}
+
+/// Validate that `bytes` is valid UTF-8 and return it as `&str`, using an inline
+/// ASCII fast path specialized for `MAX` before falling back to `core::str::from_utf8`.
+#[doc(hidden)]
+#[inline(always)]
+pub fn str_from_utf8_max<const MAX: usize>(bytes: &[u8]) -> Result<&str, PinaPodError> {
+	validate_from_utf8_max::<MAX>(bytes)?;
+
+	// SAFETY: `validate_from_utf8_max` proved `bytes` is either pure ASCII (valid
+	// UTF-8) or accepted by `core::str::from_utf8`.
+	Ok(unsafe { core::str::from_utf8_unchecked(bytes) })
+}
+
+/// Validate that `bytes` is valid UTF-8 and return it as `&str`, using the
+/// inline ASCII fast path before falling back to `core::str::from_utf8`.
+#[doc(hidden)]
+#[inline(always)]
+pub fn str_from_utf8(bytes: &[u8]) -> Result<&str, PinaPodError> {
+	str_from_utf8_max::<{ usize::MAX }>(bytes)
+}
+
+/// Copy `len` non-overlapping bytes from `src` to `dst`, handling copies up to
+/// 16 bytes inline with unaligned fixed-width loads and stores to avoid `memcpy`
+/// / `sol_memcpy_` call overhead on both host CPUs and Solana SBF.
+///
+/// # Safety
+///
+/// Identical to [`core::ptr::copy_nonoverlapping`]: `src` must be valid for
+/// reads of `len` bytes, `dst` must be valid for writes of `len` bytes, and the
+/// two regions must not overlap.
+#[doc(hidden)]
+#[inline(always)]
+pub unsafe fn copy_nonoverlapping_fast(src: *const u8, dst: *mut u8, len: usize) {
+	if len == 0 {
+		return;
+	}
+
+	if len <= 16 {
+		if len >= 8 {
+			// SAFETY: `8 <= len <= 16`, so `[0..8]` and `[len-8..len]` cover
+			// `[0..len]` strictly within both buffers, and `src`/`dst` do not overlap.
+			unsafe {
+				let first = (src as *const u64).read_unaligned();
+				let last = (src.add(len - 8) as *const u64).read_unaligned();
+				(dst as *mut u64).write_unaligned(first);
+				(dst.add(len - 8) as *mut u64).write_unaligned(last);
+			}
+			return;
+		}
+
+		if len >= 4 {
+			// SAFETY: `4 <= len < 8`, so `[0..4]` and `[len-4..len]` cover `[0..len]`.
+			unsafe {
+				let first = (src as *const u32).read_unaligned();
+				let last = (src.add(len - 4) as *const u32).read_unaligned();
+				(dst as *mut u32).write_unaligned(first);
+				(dst.add(len - 4) as *mut u32).write_unaligned(last);
+			}
+			return;
+		}
+
+		// SAFETY: `1 <= len <= 3`, so offsets `0`, `len >> 1`, and `len - 1`
+		// are all `< len` and cover every byte in `[0..len]`.
+		unsafe {
+			let first = *src;
+			let mid = *src.add(len >> 1);
+			let last = *src.add(len - 1);
+			*dst = first;
+			*dst.add(len >> 1) = mid;
+			*dst.add(len - 1) = last;
+		}
+		return;
+	}
+
+	// SAFETY: Caller upholds `core::ptr::copy_nonoverlapping` preconditions.
+	unsafe {
+		core::ptr::copy_nonoverlapping(src, dst, len);
+	}
+}
+
 // --- ZcValidate: PodString (len <= N, active bytes valid UTF-8) ---
 impl<const N: usize, const PFX: usize> ZcValidate for PodString<N, PFX> {
 	#[inline(always)]
@@ -185,11 +397,7 @@ impl<const N: usize, const PFX: usize> ZcValidate for PodString<N, PFX> {
 		let bytes =
 			unsafe { core::slice::from_raw_parts(value.data.as_ptr() as *const u8, raw_len) };
 
-		if core::str::from_utf8(bytes).is_err() {
-			return Err(PinaPodError::InvalidUtf8);
-		}
-
-		Ok(())
+		validate_from_utf8_max::<N>(bytes)
 	}
 }
 

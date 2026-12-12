@@ -523,3 +523,115 @@ fn forged_non_utf8_podstring_is_rejected_by_every_validating_boundary() {
 	assert!(CompactWithStringTail::validate(&compact).is_err());
 	assert!(CompactWithStringTail::read_prefix(&compact).is_err());
 }
+
+#[test]
+fn utf8_fast_path_matches_core_str_across_all_lengths_and_positions() {
+	let lengths: Vec<usize> = if cfg!(miri) {
+		vec![0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 32, 33, 64, 65, 72, 80]
+	} else {
+		(0..=35).chain([48, 63, 64, 65, 68, 72, 79, 80]).collect()
+	};
+
+	for len in lengths {
+		// Pure ASCII (including highest ASCII byte 0x7F) takes the SWAR fast path.
+		let ascii = vec![0x7Fu8; len];
+		assert_eq!(pinapod::traits::validate_from_utf8(&ascii), Ok(()));
+		assert_eq!(
+			pinapod::traits::str_from_utf8(&ascii),
+			Ok(core::str::from_utf8(&ascii).unwrap())
+		);
+		// Bounded const-MAX specializations remain exact even when input exceeds MAX.
+		assert_eq!(
+			pinapod::traits::validate_from_utf8_max::<16>(&ascii),
+			Ok(())
+		);
+		assert_eq!(
+			pinapod::traits::validate_from_utf8_max::<32>(&ascii),
+			Ok(())
+		);
+		assert_eq!(
+			pinapod::traits::validate_from_utf8_max::<64>(&ascii),
+			Ok(())
+		);
+		assert_eq!(
+			pinapod::traits::str_from_utf8_max::<16>(&ascii),
+			Ok(core::str::from_utf8(&ascii).unwrap())
+		);
+		assert_eq!(
+			pinapod::traits::str_from_utf8_max::<32>(&ascii),
+			Ok(core::str::from_utf8(&ascii).unwrap())
+		);
+		assert_eq!(
+			pinapod::traits::str_from_utf8_max::<64>(&ascii),
+			Ok(core::str::from_utf8(&ascii).unwrap())
+		);
+
+		// A single non-ASCII invalid byte at every position must be rejected.
+		for pos in 0..len {
+			let mut invalid = vec![b'a'; len];
+			invalid[pos] = 0x80;
+			assert_eq!(
+				pinapod::traits::validate_from_utf8(&invalid),
+				Err(pinapod::PinaPodError::InvalidUtf8)
+			);
+			assert_eq!(
+				pinapod::traits::str_from_utf8(&invalid),
+				Err(pinapod::PinaPodError::InvalidUtf8)
+			);
+			assert_eq!(
+				pinapod::traits::validate_from_utf8_max::<16>(&invalid),
+				Err(pinapod::PinaPodError::InvalidUtf8)
+			);
+			assert_eq!(
+				pinapod::traits::validate_from_utf8_max::<32>(&invalid),
+				Err(pinapod::PinaPodError::InvalidUtf8)
+			);
+			assert_eq!(
+				pinapod::traits::validate_from_utf8_max::<64>(&invalid),
+				Err(pinapod::PinaPodError::InvalidUtf8)
+			);
+		}
+
+		// Valid multi-byte UTF-8 sequences at every position must fall back cleanly.
+		for seq in ["é".as_bytes(), "€".as_bytes(), "🦀".as_bytes()] {
+			if len < seq.len() {
+				continue;
+			}
+
+			for pos in 0..=(len - seq.len()) {
+				let mut valid = vec![b'x'; len];
+				valid[pos..pos + seq.len()].copy_from_slice(seq);
+				assert_eq!(pinapod::traits::validate_from_utf8(&valid), Ok(()));
+				assert_eq!(
+					pinapod::traits::str_from_utf8(&valid),
+					Ok(core::str::from_utf8(&valid).unwrap())
+				);
+			}
+		}
+	}
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn copy_nonoverlapping_fast_copies_exact_bytes_across_all_lengths() {
+	for len in (0..=24).chain([32, 64]) {
+		let src: Vec<u8> = (0..len)
+			.map(|idx| (idx as u8).wrapping_mul(37).wrapping_add(11))
+			.collect();
+		let mut dst = vec![0xEEu8; len + 16];
+
+		// SAFETY: `src` has `len` bytes, `dst[8..8 + len]` has `len` bytes, and
+		// they are distinct allocations.
+		unsafe {
+			pinapod::traits::copy_nonoverlapping_fast(src.as_ptr(), dst.as_mut_ptr().add(8), len);
+		}
+
+		assert!(dst[..8].iter().all(|&byte| byte == 0xEE));
+		assert_eq!(&dst[8..8 + len], src.as_slice());
+		assert!(dst[8 + len..].iter().all(|&byte| byte == 0xEE));
+	}
+
+	let mut pod_str = pinapod::PodString::<16>::default();
+	pod_str.try_set("hello").unwrap();
+	assert_eq!(pod_str.try_as_str(), Ok("hello"));
+}
