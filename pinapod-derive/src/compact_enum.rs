@@ -611,13 +611,16 @@ fn generate_patch_impl(
 				patch_variants.push(quote! { #name(&'a <#ty as pinapod::PinaPodFixed>::Zc) });
 				length_arms.push(quote! {
 					Self::#name(value) => {
-						<<#ty as pinapod::PinaPodFixed>::Zc as pinapod::ZcValidate>::validate_ref(
-							value,
-						)?;
-						__pinapod_checked_add(
-							#tag_size,
-							core::mem::size_of::<<#ty as pinapod::PinaPodFixed>::Zc>(),
-						)
+						let __byte_len =
+							core::mem::size_of::<<#ty as pinapod::PinaPodFixed>::Zc>();
+						let __bytes = unsafe {
+							core::slice::from_raw_parts(
+								(*value as *const <#ty as pinapod::PinaPodFixed>::Zc) as *const u8,
+								__byte_len,
+							)
+						};
+						<#ty as pinapod::PinaPodFixed>::validate_prefix(__bytes)?;
+						__pinapod_checked_add(#tag_size, __byte_len)
 					}
 				});
 				write_arms.push(quote! {

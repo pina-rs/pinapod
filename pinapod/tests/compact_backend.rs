@@ -1381,3 +1381,58 @@ fn compact_fused_update_shifts_skip_patch_and_handles_tail_free_schemas() {
 		"hello"
 	);
 }
+
+struct EvenOnlyFixed;
+
+impl pinapod::PinaPod for EvenOnlyFixed {}
+
+#[allow(unsafe_code)]
+unsafe impl pinapod::PinaPodFixed for EvenOnlyFixed {
+	type Zc = u8;
+
+	fn validate_prefix(data: &[u8]) -> Result<(), pinapod::PinaPodError> {
+		if data.is_empty() || (data[0] & 1) != 0 {
+			return Err(pinapod::PinaPodError::InvalidLength);
+		}
+		Ok(())
+	}
+}
+
+#[allow(dead_code)]
+#[derive(pinapod::PinaPod)]
+#[pinapod(compact)]
+#[repr(u8)]
+enum EvenPayloadEnum {
+	Empty = 0,
+	Even(EvenOnlyFixed) = 1,
+}
+
+#[test]
+fn compact_enum_initialize_and_update_honor_custom_fixed_validate_prefix() {
+	let mut buf = [0u8; EvenPayloadEnum::MAX_SIZE];
+	let odd = 1u8;
+	assert_eq!(
+		EvenPayloadEnumPatch::Even(&odd).initialize_zeroed(&mut buf),
+		Err(pinapod::PinaPodError::InvalidLength)
+	);
+	assert_eq!(buf, [0u8; EvenPayloadEnum::MAX_SIZE]);
+
+	let even = 2u8;
+	let len = EvenPayloadEnumPatch::Even(&even)
+		.initialize_zeroed(&mut buf)
+		.unwrap();
+	assert_eq!(len, 2);
+	match EvenPayloadEnum::read_prefix(&buf[..len]).unwrap() {
+		EvenPayloadEnumRef::Even(val) => assert_eq!(*val, 2),
+		EvenPayloadEnumRef::Empty => panic!("expected Even variant"),
+	}
+
+	assert_eq!(
+		EvenPayloadEnum::update(&mut buf, &EvenPayloadEnumPatch::Even(&odd)),
+		Err(pinapod::PinaPodError::InvalidLength)
+	);
+	match EvenPayloadEnum::read_prefix(&buf[..len]).unwrap() {
+		EvenPayloadEnumRef::Even(val) => assert_eq!(*val, 2),
+		EvenPayloadEnumRef::Empty => panic!("expected original Even variant preserved"),
+	}
+}
