@@ -1183,3 +1183,256 @@ fn compact_field_names_do_not_collide_with_internal_helpers() {
 	assert_eq!(updated.preflight_lens.get(), 99);
 	assert_eq!(updated.validate_with_len(), "updated");
 }
+
+#[allow(dead_code)]
+#[derive(pinapod::PinaPod)]
+#[pinapod(compact)]
+struct CompactSkipPatchTails {
+	pub active: bool,
+	#[pinapod(skip_patch)]
+	pub fixed_label: pinapod::String<16>,
+	#[pinapod(skip_patch)]
+	pub hidden_items: Option<pinapod::Vec<u32, 4>>,
+	pub note: Option<pinapod::String<16>>,
+	pub values: pinapod::Vec<u32, 4>,
+}
+
+#[test]
+fn compact_direct_initialize_handles_skip_patch_tails_and_header_validation() {
+	let vals = [
+		pinapod::pod::PodU32::from(10),
+		pinapod::pod::PodU32::from(20),
+	];
+	let patch = CompactSkipPatchTailsPatch::new()
+		.active(true)
+		.note(Some("hi"))
+		.replace_values(&vals);
+
+	let mut buf = vec![0xAAu8; CompactSkipPatchTails::MAX_SIZE];
+	let len = CompactSkipPatchTails::initialize(&mut buf, &patch).unwrap();
+	let view = CompactSkipPatchTails::read_prefix(&buf[..len]).unwrap();
+	assert!(view.active.get());
+	assert_eq!(view.fixed_label(), "");
+	assert_eq!(view.hidden_items(), None);
+	assert_eq!(view.note(), Some("hi"));
+	assert_eq!(view.values(), &vals);
+
+	// Adversarial dirty buffer with invalid inline bool (0x7F) on `initialize_zeroed`
+	// when `active` is left unset MUST fail header validation and zero the buffer.
+	let mut dirty = vec![0x7Fu8; CompactSkipPatchTails::MAX_SIZE];
+	let unset_patch = CompactSkipPatchTailsPatch::new().note(None);
+	assert_eq!(
+		unset_patch.initialize_zeroed(&mut dirty),
+		Err(pinapod::PinaPodError::InvalidBool)
+	);
+	assert!(dirty.iter().all(|&byte| byte == 0));
+
+	// Once zeroed, `initialize_zeroed` with unset tails succeeds and leaves them empty/absent.
+	let empty_len = unset_patch.initialize_zeroed(&mut dirty).unwrap();
+	assert_eq!(empty_len, CompactSkipPatchTails::HEADER_SIZE);
+	let empty_view = CompactSkipPatchTails::read_prefix(&dirty[..empty_len]).unwrap();
+	assert!(!empty_view.active.get());
+	assert_eq!(empty_view.fixed_label(), "");
+	assert_eq!(empty_view.hidden_items(), None);
+	assert_eq!(empty_view.note(), None);
+	assert_eq!(empty_view.values(), [] as [pinapod::pod::PodU32; 0]);
+}
+
+#[allow(dead_code)]
+#[derive(pinapod::PinaPod)]
+#[pinapod(compact)]
+struct CompactTrailingSkipPatch {
+	pub head: pinapod::String<16>,
+	pub opt_vals: Option<pinapod::Vec<u32, 4>>,
+	#[pinapod(skip_patch)]
+	pub pinned_tail: pinapod::String<16>,
+}
+
+#[allow(dead_code)]
+#[derive(pinapod::PinaPod)]
+#[pinapod(compact)]
+struct CompactHeaderOnlyUpdate {
+	pub seq: u64,
+	pub active: bool,
+}
+
+mod const_cursor_collision {
+	#![allow(dead_code, non_upper_case_globals)]
+
+	#[derive(pinapod::PinaPod)]
+	#[pinapod(compact)]
+	pub struct HeaderOnlyConstCursorCollision<const __write_offset: usize> {
+		pub seq: u64,
+	}
+
+	#[derive(pinapod::PinaPod)]
+	#[pinapod(compact)]
+	pub struct TailConstCursorCollision<const __pinapod_write_offset: usize> {
+		pub label: pinapod::String<__pinapod_write_offset>,
+	}
+}
+
+#[test]
+fn compact_fused_update_shifts_skip_patch_and_handles_tail_free_schemas() {
+	// Populate a trailing `skip_patch` tail by hand in valid wire format so
+	// both forward and backward relocation of a `skip_patch` tail are tested.
+	let mut buf = vec![0u8; CompactTrailingSkipPatch::MAX_SIZE];
+	let init_len = CompactTrailingSkipPatch::initialize(
+		&mut buf,
+		&CompactTrailingSkipPatchPatch::new()
+			.head("ab")
+			.replace_opt_vals(Some(&[pinapod::pod::PodU32::from(7)])),
+	)
+	.unwrap();
+	// Header layout: __head_len (1B), __opt_vals_tag (1B), __pinned_tail_len (1B).
+	buf[2] = 4;
+	buf[init_len..init_len + 4].copy_from_slice(b"KEEP");
+	let view = CompactTrailingSkipPatch::read_prefix(&buf).unwrap();
+	assert_eq!(view.head(), "ab");
+	assert_eq!(view.opt_vals(), Some(&[pinapod::pod::PodU32::from(7)][..]));
+	assert_eq!(view.pinned_tail(), "KEEP");
+
+	// Grow `head` -> `pinned_tail` shifts forward (`new_off > old_off`).
+	let grown = CompactTrailingSkipPatchPatch::new()
+		.head("longer_head")
+		.try_update_or_len(&mut buf)
+		.unwrap()
+		.unwrap();
+	let after_grow = CompactTrailingSkipPatch::read_prefix(&buf[..grown]).unwrap();
+	assert_eq!(after_grow.head(), "longer_head");
+	assert_eq!(
+		after_grow.opt_vals(),
+		Some(&[pinapod::pod::PodU32::from(7)][..])
+	);
+	assert_eq!(after_grow.pinned_tail(), "KEEP");
+
+	// Shrink `head` and clear `opt_vals` -> `pinned_tail` shifts backward (`new_off < old_off`)
+	// and vacated tail bytes are zeroed.
+	let shrunk = CompactTrailingSkipPatchPatch::new()
+		.head("x")
+		.replace_opt_vals(None)
+		.try_update_or_len(&mut buf)
+		.unwrap()
+		.unwrap();
+	let after_shrink = CompactTrailingSkipPatch::read_prefix(&buf[..shrunk]).unwrap();
+	assert_eq!(after_shrink.head(), "x");
+	assert_eq!(after_shrink.opt_vals(), None);
+	assert_eq!(after_shrink.pinned_tail(), "KEEP");
+	assert!(buf[shrunk..grown].iter().all(|&byte| byte == 0));
+
+	// Buffer-too-small preflight returns `Ok(Err(required_len))` without mutation.
+	let mut tight = buf[..shrunk].to_vec();
+	let snapshot = tight.clone();
+	let need = CompactTrailingSkipPatchPatch::new()
+		.head("0123456789abcdef")
+		.try_update_or_len(&mut tight)
+		.unwrap();
+	assert_eq!(need, Err(CompactTrailingSkipPatch::HEADER_SIZE + 16 + 4));
+	assert_eq!(tight, snapshot);
+
+	// Tail-free compact struct update round-trip.
+	let mut hdr_buf = vec![0u8; CompactHeaderOnlyUpdate::MAX_SIZE];
+	let hdr_len = CompactHeaderOnlyUpdate::initialize(
+		&mut hdr_buf,
+		&CompactHeaderOnlyUpdatePatch::new().seq(1).active(false),
+	)
+	.unwrap();
+	assert_eq!(hdr_len, CompactHeaderOnlyUpdate::HEADER_SIZE);
+	let updated_len = CompactHeaderOnlyUpdate::update(
+		&mut hdr_buf,
+		&CompactHeaderOnlyUpdatePatch::new().seq(99).active(true),
+	)
+	.unwrap();
+	assert_eq!(updated_len, CompactHeaderOnlyUpdate::HEADER_SIZE);
+	let hdr_view = CompactHeaderOnlyUpdate::read_prefix(&hdr_buf).unwrap();
+	assert_eq!(hdr_view.seq.get(), 99);
+	assert!(hdr_view.active.get());
+
+	// Const generic names matching historical/default cursor identifiers must compile and initialize.
+	let mut h_buf = [0u8; 8];
+	let h_len = const_cursor_collision::HeaderOnlyConstCursorCollision::<8>::initialize(
+		&mut h_buf,
+		&const_cursor_collision::HeaderOnlyConstCursorCollisionPatch::<8>::new().seq(42),
+	)
+	.unwrap();
+	assert_eq!(h_len, 8);
+	assert_eq!(
+		const_cursor_collision::HeaderOnlyConstCursorCollision::<8>::read_prefix(&h_buf)
+			.unwrap()
+			.seq
+			.get(),
+		42
+	);
+
+	let mut t_buf = vec![0u8; const_cursor_collision::TailConstCursorCollision::<8>::MAX_SIZE];
+	let t_len = const_cursor_collision::TailConstCursorCollision::<8>::initialize(
+		&mut t_buf,
+		&const_cursor_collision::TailConstCursorCollisionPatch::<8>::new().label("hello"),
+	)
+	.unwrap();
+	assert_eq!(
+		t_len,
+		const_cursor_collision::TailConstCursorCollision::<8>::HEADER_SIZE + 5
+	);
+	assert_eq!(
+		const_cursor_collision::TailConstCursorCollision::<8>::read_prefix(&t_buf[..t_len])
+			.unwrap()
+			.label(),
+		"hello"
+	);
+}
+
+struct EvenOnlyFixed;
+
+impl pinapod::PinaPod for EvenOnlyFixed {}
+
+#[allow(unsafe_code)]
+unsafe impl pinapod::PinaPodFixed for EvenOnlyFixed {
+	type Zc = u8;
+
+	fn validate_prefix(data: &[u8]) -> Result<(), pinapod::PinaPodError> {
+		if data.is_empty() || (data[0] & 1) != 0 {
+			return Err(pinapod::PinaPodError::InvalidLength);
+		}
+		Ok(())
+	}
+}
+
+#[allow(dead_code)]
+#[derive(pinapod::PinaPod)]
+#[pinapod(compact)]
+#[repr(u8)]
+enum EvenPayloadEnum {
+	Empty = 0,
+	Even(EvenOnlyFixed) = 1,
+}
+
+#[test]
+fn compact_enum_initialize_and_update_honor_custom_fixed_validate_prefix() {
+	let mut buf = [0u8; EvenPayloadEnum::MAX_SIZE];
+	let odd = 1u8;
+	assert_eq!(
+		EvenPayloadEnumPatch::Even(&odd).initialize_zeroed(&mut buf),
+		Err(pinapod::PinaPodError::InvalidLength)
+	);
+	assert_eq!(buf, [0u8; EvenPayloadEnum::MAX_SIZE]);
+
+	let even = 2u8;
+	let len = EvenPayloadEnumPatch::Even(&even)
+		.initialize_zeroed(&mut buf)
+		.unwrap();
+	assert_eq!(len, 2);
+	match EvenPayloadEnum::read_prefix(&buf[..len]).unwrap() {
+		EvenPayloadEnumRef::Even(val) => assert_eq!(*val, 2),
+		EvenPayloadEnumRef::Empty => panic!("expected Even variant"),
+	}
+
+	assert_eq!(
+		EvenPayloadEnum::update(&mut buf, &EvenPayloadEnumPatch::Even(&odd)),
+		Err(pinapod::PinaPodError::InvalidLength)
+	);
+	match EvenPayloadEnum::read_prefix(&buf[..len]).unwrap() {
+		EvenPayloadEnumRef::Even(val) => assert_eq!(*val, 2),
+		EvenPayloadEnumRef::Empty => panic!("expected original Even variant preserved"),
+	}
+}

@@ -611,13 +611,16 @@ fn generate_patch_impl(
 				patch_variants.push(quote! { #name(&'a <#ty as pinapod::PinaPodFixed>::Zc) });
 				length_arms.push(quote! {
 					Self::#name(value) => {
-						<<#ty as pinapod::PinaPodFixed>::Zc as pinapod::ZcValidate>::validate_ref(
-							value,
-						)?;
-						__pinapod_checked_add(
-							#tag_size,
-							core::mem::size_of::<<#ty as pinapod::PinaPodFixed>::Zc>(),
-						)
+						let __byte_len =
+							core::mem::size_of::<<#ty as pinapod::PinaPodFixed>::Zc>();
+						let __bytes = unsafe {
+							core::slice::from_raw_parts(
+								(*value as *const <#ty as pinapod::PinaPodFixed>::Zc) as *const u8,
+								__byte_len,
+							)
+						};
+						<#ty as pinapod::PinaPodFixed>::validate_prefix(__bytes)?;
+						__pinapod_checked_add(#tag_size, __byte_len)
 					}
 				});
 				write_arms.push(quote! {
@@ -731,7 +734,6 @@ fn generate_patch_impl(
 				}
 
 				self.write(data);
-				<#enum_name as pinapod::PinaPodCompact>::validate(data)?;
 				Ok(encoded_len)
 			}
 
@@ -1015,14 +1017,12 @@ fn validate_payload_tokens(payload: &VariantPayload, tag_size: usize) -> TokenSt
 				Ok(())
 			}
 		}
-		VariantPayload::String { .. } => {
+		VariantPayload::String { max, .. } => {
 			quote! {
 				#proofs
 				#bounds
 
-				if core::str::from_utf8(__payload).is_err() {
-					return Err(pinapod::PinaPodError::InvalidUtf8);
-				}
+				pinapod::traits::validate_from_utf8_max::<#max>(__payload)?;
 
 				Ok(())
 			}
@@ -1068,14 +1068,12 @@ fn validate_payload_with_len_tokens(payload: &VariantPayload, tag_size: usize) -
 				Ok(__payload_end)
 			}
 		}
-		VariantPayload::String { .. } => {
+		VariantPayload::String { max, .. } => {
 			quote! {
 				#proofs
 				#bounds
 
-				if core::str::from_utf8(__payload).is_err() {
-					return Err(pinapod::PinaPodError::InvalidUtf8);
-				}
+				pinapod::traits::validate_from_utf8_max::<#max>(__payload)?;
 
 				Ok(__payload_end)
 			}
@@ -1114,12 +1112,11 @@ fn validate_and_construct_ref_tokens(
 				Ok(Self::#name)
 			}
 		}
-		VariantPayload::String { .. } => {
+		VariantPayload::String { max, .. } => {
 			quote! {
 				#proofs
 				#bounds
-				let __value = core::str::from_utf8(__payload)
-					.map_err(|_| pinapod::PinaPodError::InvalidUtf8)?;
+				let __value = pinapod::traits::str_from_utf8_max::<#max>(__payload)?;
 				Ok(Self::#name(__value))
 			}
 		}

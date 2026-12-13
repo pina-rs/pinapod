@@ -218,7 +218,7 @@ impl<const N: usize, const PFX: usize> PodString<N, PFX> {
 		let bytes =
 			unsafe { core::slice::from_raw_parts(self.data.as_ptr() as *const u8, raw_len) };
 
-		core::str::from_utf8(bytes).map_err(|_| PinaPodError::InvalidUtf8)
+		crate::traits::str_from_utf8_max::<N>(bytes)
 	}
 
 	/// Replaces the string contents.
@@ -238,7 +238,11 @@ impl<const N: usize, const PFX: usize> PodString<N, PFX> {
 
 		let old_len = self.len();
 		unsafe {
-			core::ptr::copy_nonoverlapping(value.as_ptr(), self.data.as_mut_ptr() as *mut u8, vlen);
+			crate::traits::copy_nonoverlapping_fast(
+				value.as_ptr(),
+				self.data.as_mut_ptr() as *mut u8,
+				vlen,
+			);
 		}
 
 		if vlen < old_len {
