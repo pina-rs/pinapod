@@ -1,0 +1,345 @@
+{
+  "schema_version": "0.12",
+  "kind": "monochange.releaseRecord",
+  "created_at": "2026-12-13T09:07:43Z",
+  "command": "release",
+  "version": "0.4.12",
+  "versions": {
+    "pinapod-workspace": "0.4.12"
+  },
+  "release_targets": [
+    {
+      "id": "pinapod-workspace",
+      "kind": "group",
+      "version": "0.4.12",
+      "version_format": "pinapod/v{{ version }}",
+      "tag": true,
+      "release": true,
+      "tag_name": "pinapod/v0.4.12",
+      "rendered_title": "v0.4.12 (2026-12-13)",
+      "rendered_changelog_title": "[0.4.12](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.12) (2026-12-13)",
+      "members": [
+        "pinapod",
+        "pinapod-derive"
+      ]
+    }
+  ],
+  "released_packages": [
+    "pinapod",
+    "pinapod-derive"
+  ],
+  "changed_files": [
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "fuzz/Cargo.lock",
+    "pinapod/Cargo.toml",
+    "pinapod/tests/fixed_reexport/Cargo.lock",
+    "pinapod/tests/renamed_dependency/Cargo.lock",
+    "pinapod-derive/Cargo.toml"
+  ],
+  "package_publications": [
+    {
+      "package": "pinapod",
+      "ecosystem": "cargo",
+      "registry": "crates_io",
+      "version": "0.4.12",
+      "mode": "builtin",
+      "trusted_publishing": {
+        "enabled": true,
+        "mode": "required",
+        "repository": "pina-rs/pinapod",
+        "workflow": "publish.yml",
+        "environment": "publisher"
+      }
+    },
+    {
+      "package": "pinapod-derive",
+      "ecosystem": "cargo",
+      "registry": "crates_io",
+      "version": "0.4.12",
+      "mode": "builtin",
+      "trusted_publishing": {
+        "enabled": true,
+        "mode": "required",
+        "repository": "pina-rs/pinapod",
+        "workflow": "publish.yml",
+        "environment": "publisher"
+      }
+    }
+  ],
+  "updated_changelogs": [
+    "CHANGELOG.md"
+  ],
+  "deleted_changesets": [
+    ".changeset/optimize-utf8-swar-and-compact-paths.md",
+    ".changeset/revamp-documentation.md"
+  ],
+  "changesets": [
+    {
+      "path": ".changeset/optimize-utf8-swar-and-compact-paths.md",
+      "summary": "Optimize SWAR UTF-8 validation and compact hot paths",
+      "details": "- Add alignment-free, const-`MAX`-specialized SWAR ASCII validation (`validate_from_utf8_max` / `str_from_utf8_max`) using overlapping `u64`/`u32`/byte checks for bounded strings up to 64 bytes and a 16-byte loop fallback, eliminating `core::str::from_utf8` call overhead and LLVM vectorization prologues on ASCII payloads.\n- Fuse compact `Patch::try_update_or_len` into a single pass that validates inputs, header, and existing tails while capturing old offsets/lengths, checks capacity atomically before mutation, and writes relocations, payloads, vacated-tail zeroing, and header updates directly without `Mut` staging or redundant commit-entry revalidation.\n- Add `copy_nonoverlapping_fast` for inline short (`<= 16` byte) copies in `PodString::try_set` and compact tail writes, and replace `try_initialize`'s `Mut::commit` round-trip with direct header validation and sequential payload writes.\n- Replace checked prefix/offset chains with exact width-bounded operations for `PFX <= 2` across compact struct and compact enum validation paths (`-30.8%` to `-84.7%` Callgrind `Ir` across compact, many-tail, and large hot paths; zero regressions).",
+      "targets": [
+        {
+          "id": "pinapod",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "fix"
+        },
+        {
+          "id": "pinapod-derive",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "fix"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": "ifiokjr",
+            "display_name": "ifiokjr",
+            "url": "https://github.com/ifiokjr",
+            "source": "review_request_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "e4a3ddccdb3c53d158a3179a168460e88959d104",
+            "short_sha": "e4a3ddc",
+            "url": "https://github.com/pina-rs/pinapod/commit/e4a3ddccdb3c53d158a3179a168460e88959d104",
+            "authored_at": "2026-12-13T00:44:01Z",
+            "committed_at": "2026-12-13T00:44:01Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": {
+            "provider": "github",
+            "host": "github.com",
+            "kind": "pull_request",
+            "id": "#80",
+            "title": "perf(pinapod): optimize SWAR UTF-8 validation and single-pass compact paths",
+            "url": "https://github.com/pina-rs/pinapod/pull/80",
+            "author": {
+              "provider": "github",
+              "host": "github.com",
+              "id": null,
+              "login": "ifiokjr",
+              "display_name": "ifiokjr",
+              "url": "https://github.com/ifiokjr",
+              "source": "review_request_author"
+            }
+          }
+        },
+        "last_updated": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": "ifiokjr",
+            "display_name": "ifiokjr",
+            "url": "https://github.com/ifiokjr",
+            "source": "review_request_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "e4a3ddccdb3c53d158a3179a168460e88959d104",
+            "short_sha": "e4a3ddc",
+            "url": "https://github.com/pina-rs/pinapod/commit/e4a3ddccdb3c53d158a3179a168460e88959d104",
+            "authored_at": "2026-12-13T00:44:01Z",
+            "committed_at": "2026-12-13T00:44:01Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": {
+            "provider": "github",
+            "host": "github.com",
+            "kind": "pull_request",
+            "id": "#80",
+            "title": "perf(pinapod): optimize SWAR UTF-8 validation and single-pass compact paths",
+            "url": "https://github.com/pina-rs/pinapod/pull/80",
+            "author": {
+              "provider": "github",
+              "host": "github.com",
+              "id": null,
+              "login": "ifiokjr",
+              "display_name": "ifiokjr",
+              "url": "https://github.com/ifiokjr",
+              "source": "review_request_author"
+            }
+          }
+        },
+        "related_issues": []
+      }
+    },
+    {
+      "path": ".changeset/revamp-documentation.md",
+      "summary": "Revamp documentation, MDT templates, and book theme",
+      "details": "Overhaul the PinaPod READMEs, rustdoc, MDT single-source templates, and mdBook documentation site for the initial release. Remove version-to-version migration guides, fix factual discrepancies across docs and templates, add compact enum and full API documentation, and apply the Pina family theme with PinaPod branding in the documentation optimizer.",
+      "targets": [
+        {
+          "id": "pinapod",
+          "kind": "package",
+          "bump": "none",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "docs"
+        },
+        {
+          "id": "pinapod-derive",
+          "kind": "package",
+          "bump": "none",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "docs"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": "ifiokjr",
+            "display_name": "ifiokjr",
+            "url": "https://github.com/ifiokjr",
+            "source": "review_request_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "c358ee307021e48ba2f3b6a2c8a53bb9720be4b6",
+            "short_sha": "c358ee3",
+            "url": "https://github.com/pina-rs/pinapod/commit/c358ee307021e48ba2f3b6a2c8a53bb9720be4b6",
+            "authored_at": "2026-12-09T16:07:15Z",
+            "committed_at": "2026-12-09T16:07:15Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": {
+            "provider": "github",
+            "host": "github.com",
+            "kind": "pull_request",
+            "id": "#79",
+            "title": "docs: revamp documentation, MDT templates, and book theme",
+            "url": "https://github.com/pina-rs/pinapod/pull/79",
+            "author": {
+              "provider": "github",
+              "host": "github.com",
+              "id": null,
+              "login": "ifiokjr",
+              "display_name": "ifiokjr",
+              "url": "https://github.com/ifiokjr",
+              "source": "review_request_author"
+            }
+          }
+        },
+        "last_updated": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": "ifiokjr",
+            "display_name": "ifiokjr",
+            "url": "https://github.com/ifiokjr",
+            "source": "review_request_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "c358ee307021e48ba2f3b6a2c8a53bb9720be4b6",
+            "short_sha": "c358ee3",
+            "url": "https://github.com/pina-rs/pinapod/commit/c358ee307021e48ba2f3b6a2c8a53bb9720be4b6",
+            "authored_at": "2026-12-09T16:07:15Z",
+            "committed_at": "2026-12-09T16:07:15Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": {
+            "provider": "github",
+            "host": "github.com",
+            "kind": "pull_request",
+            "id": "#79",
+            "title": "docs: revamp documentation, MDT templates, and book theme",
+            "url": "https://github.com/pina-rs/pinapod/pull/79",
+            "author": {
+              "provider": "github",
+              "host": "github.com",
+              "id": null,
+              "login": "ifiokjr",
+              "display_name": "ifiokjr",
+              "url": "https://github.com/ifiokjr",
+              "source": "review_request_author"
+            }
+          }
+        },
+        "related_issues": []
+      }
+    }
+  ],
+  "changelogs": [
+    {
+      "owner_id": "pinapod-workspace",
+      "owner_kind": "group",
+      "output": "default",
+      "stream": "default",
+      "path": "CHANGELOG.md",
+      "format": "keep_a_changelog",
+      "notes": {
+        "title": "[0.4.12](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.12) (2026-12-13)",
+        "summary": [
+          "Grouped release for `pinapod-workspace`."
+        ],
+        "sections": [
+          {
+            "title": "Fixes",
+            "collapsed": false,
+            "entries": [
+              "#### Optimize SWAR UTF-8 validation and compact hot paths\n\n_Packages:_ 🟢 _pinapod_, 🟢 _pinapod-derive_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #80](https://github.com/pina-rs/pinapod/pull/80)\n\n- Add alignment-free, const-`MAX`-specialized SWAR ASCII validation (`validate_from_utf8_max` / `str_from_utf8_max`) using overlapping `u64`/`u32`/byte checks for bounded strings up to 64 bytes and a 16-byte loop fallback, eliminating `core::str::from_utf8` call overhead and LLVM vectorization prologues on ASCII payloads.\n- Fuse compact `Patch::try_update_or_len` into a single pass that validates inputs, header, and existing tails while capturing old offsets/lengths, checks capacity atomically before mutation, and writes relocations, payloads, vacated-tail zeroing, and header updates directly without `Mut` staging or redundant commit-entry revalidation.\n- Add `copy_nonoverlapping_fast` for inline short (`<= 16` byte) copies in `PodString::try_set` and compact tail writes, and replace `try_initialize`'s `Mut::commit` round-trip with direct header validation and sequential payload writes.\n- Replace checked prefix/offset chains with exact width-bounded operations for `PFX <= 2` across compact struct and compact enum validation paths (`-30.8%` to `-84.7%` Callgrind `Ir` across compact, many-tail, and large hot paths; zero regressions)."
+            ]
+          },
+          {
+            "title": "Documentation",
+            "collapsed": false,
+            "entries": [
+              "#### Revamp documentation, MDT templates, and book theme\n\n_Packages:_ ⚪ _pinapod_, ⚪ _pinapod-derive_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #79](https://github.com/pina-rs/pinapod/pull/79)\n\nOverhaul the PinaPod READMEs, rustdoc, MDT single-source templates, and mdBook documentation site for the initial release. Remove version-to-version migration guides, fix factual discrepancies across docs and templates, add compact enum and full API documentation, and apply the Pina family theme with PinaPod branding in the documentation optimizer."
+            ]
+          }
+        ]
+      },
+      "rendered": "## [0.4.12](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.12) (2026-12-13)\n\nGrouped release for `pinapod-workspace`.\n\n### Fixes\n\n#### Optimize SWAR UTF-8 validation and compact hot paths\n\n_Packages:_ 🟢 _pinapod_, 🟢 _pinapod-derive_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #80](https://github.com/pina-rs/pinapod/pull/80)\n\n- Add alignment-free, const-`MAX`-specialized SWAR ASCII validation (`validate_from_utf8_max` / `str_from_utf8_max`) using overlapping `u64`/`u32`/byte checks for bounded strings up to 64 bytes and a 16-byte loop fallback, eliminating `core::str::from_utf8` call overhead and LLVM vectorization prologues on ASCII payloads.\n- Fuse compact `Patch::try_update_or_len` into a single pass that validates inputs, header, and existing tails while capturing old offsets/lengths, checks capacity atomically before mutation, and writes relocations, payloads, vacated-tail zeroing, and header updates directly without `Mut` staging or redundant commit-entry revalidation.\n- Add `copy_nonoverlapping_fast` for inline short (`<= 16` byte) copies in `PodString::try_set` and compact tail writes, and replace `try_initialize`'s `Mut::commit` round-trip with direct header validation and sequential payload writes.\n- Replace checked prefix/offset chains with exact width-bounded operations for `PFX <= 2` across compact struct and compact enum validation paths (`-30.8%` to `-84.7%` Callgrind `Ir` across compact, many-tail, and large hot paths; zero regressions).\n\n### Documentation\n\n#### Revamp documentation, MDT templates, and book theme\n\n_Packages:_ ⚪ _pinapod_, ⚪ _pinapod-derive_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #79](https://github.com/pina-rs/pinapod/pull/79)\n\nOverhaul the PinaPod READMEs, rustdoc, MDT single-source templates, and mdBook documentation site for the initial release. Remove version-to-version migration guides, fix factual discrepancies across docs and templates, add compact enum and full API documentation, and apply the Pina family theme with PinaPod branding in the documentation optimizer."
+    }
+  ],
+  "provider": {
+    "kind": "github",
+    "owner": "pina-rs",
+    "repo": "pinapod",
+    "host": null
+  }
+}
