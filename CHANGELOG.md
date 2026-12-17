@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.12](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.12) (2026-12-13)
+
+Grouped release for `pinapod-workspace`.
+
+### Fixes
+
+#### Optimize SWAR UTF-8 validation and compact hot paths
+
+_Packages:_ 🟢 _pinapod_, 🟢 _pinapod-derive_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #80](https://github.com/pina-rs/pinapod/pull/80)
+
+- Add alignment-free, const-`MAX`-specialized SWAR ASCII validation (`validate_from_utf8_max` / `str_from_utf8_max`) using overlapping `u64`/`u32`/byte checks for bounded strings up to 64 bytes and a 16-byte loop fallback, eliminating `core::str::from_utf8` call overhead and LLVM vectorization prologues on ASCII payloads.
+- Fuse compact `Patch::try_update_or_len` into a single pass that validates inputs, header, and existing tails while capturing old offsets/lengths, checks capacity atomically before mutation, and writes relocations, payloads, vacated-tail zeroing, and header updates directly without `Mut` staging or redundant commit-entry revalidation.
+- Add `copy_nonoverlapping_fast` for inline short (`<= 16` byte) copies in `PodString::try_set` and compact tail writes, and replace `try_initialize`'s `Mut::commit` round-trip with direct header validation and sequential payload writes.
+- Replace checked prefix/offset chains with exact width-bounded operations for `PFX <= 2` across compact struct and compact enum validation paths (`-30.8%` to `-84.7%` Callgrind `Ir` across compact, many-tail, and large hot paths; zero regressions).
+
+### Documentation
+
+#### Revamp documentation, MDT templates, and book theme
+
+_Packages:_ ⚪ _pinapod_, ⚪ _pinapod-derive_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #79](https://github.com/pina-rs/pinapod/pull/79)
+
+Overhaul the PinaPod READMEs, rustdoc, MDT single-source templates, and mdBook documentation site for the initial release. Remove version-to-version migration guides, fix factual discrepancies across docs and templates, add compact enum and full API documentation, and apply the Pina family theme with PinaPod branding in the documentation optimizer.
+
 ## [0.4.11](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.11) (2026-11-26)
 
 Grouped release for `pinapod-workspace`.
