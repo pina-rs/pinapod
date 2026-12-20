@@ -20,6 +20,9 @@ default = []
 # Enabling this makes `commit` itself reject a buffer whose content is invalid
 # even where the layout is sound. Only adds coverage.
 compact-commit-full-validation = []
+# Opt-in shared descriptor-driven compact codec engine and compact RFC 3629
+# UTF-8 slow path for smaller on-chain SBF binaries. Off by default.
+compact-descriptor = ["pinapod-derive/compact-descriptor"]
 fixed = ["dep:fixed"]
 floats = []
 kani = []
