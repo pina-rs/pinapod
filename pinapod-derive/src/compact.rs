@@ -61,10 +61,12 @@ pub fn generate_specialized(schema: &Schema) -> TokenStream {
 	let diagnose_ts = generate_diagnose(schema, &header_ty);
 
 	let support_ts = generate_support();
+	let allow_large_stack = crate::host_allow_large_stack_frames();
 
 	quote! {
 		#[doc(hidden)]
 		#[allow(dead_code, non_snake_case, unused_imports)]
+		#allow_large_stack
 		mod #module_name {
 			use super::*;
 
@@ -3751,10 +3753,12 @@ pub fn generate_descriptor(schema: &Schema) -> TokenStream {
 	let patch_ts =
 		generate_descriptor_patch(schema, &header_ty, &ref_name, &patch_name, &desc_binding);
 	let diagnose_ts = generate_descriptor_diagnose(schema, &header_ty, &desc_binding);
+	let allow_large_stack = crate::host_allow_large_stack_frames();
 
 	quote! {
 		#[doc(hidden)]
 		#[allow(dead_code, non_snake_case, unused_imports)]
+		#allow_large_stack
 		mod #module_name {
 			use super::*;
 
@@ -5271,5 +5275,38 @@ mod tests {
 			)
 		);
 		assert!(!generic_out.contains("pub fn read_prefix"));
+	}
+
+	#[test]
+	fn generated_compact_module_allows_host_large_stack_frames() {
+		for generated in [
+			generate_specialized(&Schema::parse(&syn::parse_quote! {
+				#[pinapod(compact)]
+				struct CompactRecord {
+					owner: [u8; 32],
+					label: pinapod::String<64>,
+				}
+			}).unwrap())
+			.to_string(),
+			generate_descriptor(&Schema::parse(&syn::parse_quote! {
+				#[pinapod(compact, codec = "table")]
+				struct TableCompactRecord {
+					owner: [u8; 32],
+					label: pinapod::String<64>,
+				}
+			}).unwrap())
+			.to_string(),
+		] {
+			assert!(
+				generated.contains(
+					r#"cfg_attr (not (target_arch = "bpf") , allow (clippy :: large_stack_frames))"#
+				),
+				"expected host-only large_stack_frames allow on compact module: {generated}"
+			);
+			assert!(
+				!generated.contains("solana"),
+				"generated cfg_attr must not reference custom target_os values: {generated}"
+			);
+		}
 	}
 }
