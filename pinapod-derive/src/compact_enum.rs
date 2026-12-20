@@ -315,9 +315,12 @@ pub fn generate(input: &DeriveInput) -> TokenStream {
 		#patch_impl
 	};
 
+	let allow_large_stack = crate::host_allow_large_stack_frames();
+
 	quote! {
 		#[doc(hidden)]
 		#[allow(dead_code, non_snake_case, unused_imports)]
+		#allow_large_stack
 		mod #module_name {
 			use super::*;
 
@@ -1330,5 +1333,28 @@ mod tests {
 
 		assert!(output.contains("validate_slice"));
 		assert!(output.contains("try_update_or_len"));
+	}
+
+	#[test]
+	fn generated_compact_enum_module_allows_host_large_stack_frames() {
+		let input: DeriveInput = syn::parse_quote! {
+			#[repr(u8)]
+			enum CompactEvent {
+				Empty = 0,
+				Note(pinapod::String<32>) = 1,
+			}
+		};
+		let output = generate(&input).to_string();
+
+		assert!(
+			output.contains(
+				r#"cfg_attr (not (target_arch = "bpf") , allow (clippy :: large_stack_frames))"#
+			),
+			"expected host-only large_stack_frames allow on compact enum module: {output}"
+		);
+		assert!(
+			!output.contains("solana"),
+			"generated cfg_attr must not reference custom target_os values: {output}"
+		);
 	}
 }

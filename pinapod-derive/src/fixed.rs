@@ -212,6 +212,8 @@ pub fn generate(schema: &Schema) -> TokenStream {
 		}
 	};
 
+	let allow_large_stack = crate::host_allow_large_stack_frames();
+
 	quote! {
 		#[repr(C)]
 		pub struct #zc_name #generics #where_clause_with_pod_bounds {
@@ -220,6 +222,7 @@ pub fn generate(schema: &Schema) -> TokenStream {
 
 		impl #impl_generics ::core::marker::Copy for #zc_name #ty_generics #where_clause_with_pod_bounds {}
 
+		#allow_large_stack
 		impl #impl_generics ::core::clone::Clone for #zc_name #ty_generics #where_clause_with_pod_bounds {
 			fn clone(&self) -> Self {
 				*self
@@ -230,6 +233,7 @@ pub fn generate(schema: &Schema) -> TokenStream {
 		// stored pods' *active* content (a PodString equals a PodString with
 		// the same active bytes), so two representations of the same value are
 		// equal regardless of inactive capacity.
+		#allow_large_stack
 		impl #impl_generics ::core::cmp::PartialEq for #zc_name #ty_generics #partial_eq_where {
 			fn eq(&self, other: &Self) -> ::core::primitive::bool {
 				true
@@ -239,12 +243,14 @@ pub fn generate(schema: &Schema) -> TokenStream {
 
 		impl #impl_generics ::core::cmp::Eq for #zc_name #ty_generics #eq_where {}
 
+		#allow_large_stack
 		impl #impl_generics ::core::hash::Hash for #zc_name #ty_generics #hash_where {
 			fn hash<__State: ::core::hash::Hasher>(&self, state: &mut __State) {
 				#(self.#field_names.hash(state);)*
 			}
 		}
 
+		#allow_large_stack
 		impl #impl_generics ::core::fmt::Debug for #zc_name #ty_generics #debug_where {
 			fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
 				formatter
@@ -254,6 +260,7 @@ pub fn generate(schema: &Schema) -> TokenStream {
 			}
 		}
 
+		#allow_large_stack
 		impl #impl_generics #zc_name #ty_generics #from_zc_where {
 			/// Materialize the declared schema type from this stored representation.
 			///
@@ -272,6 +279,7 @@ pub fn generate(schema: &Schema) -> TokenStream {
 			}
 		}
 
+		#allow_large_stack
 		impl #impl_generics pinapod::FromZc for #struct_name #ty_generics #from_zc_where {
 			#[inline]
 			fn from_zc(pod: &Self::Pod) -> ::core::result::Result<Self, pinapod::PinaPodError> {
@@ -281,6 +289,7 @@ pub fn generate(schema: &Schema) -> TokenStream {
 
 		// The diagnosing counterpart of the readers: the same walk as
 		// `validate_prefix`, with the first rejected field named.
+		#allow_large_stack
 		impl #impl_generics #struct_name #ty_generics #where_clause_with_pod_bounds {
 			/// Validate and attribute: names the first field whose stored value
 			/// a reader would reject.
@@ -327,6 +336,7 @@ pub fn generate(schema: &Schema) -> TokenStream {
 
 		#inherent_helpers
 
+		#allow_large_stack
 		impl #impl_generics pinapod::ZcValidate for #zc_name #ty_generics #where_clause_with_pod_bounds {
 			const TRIVIALLY_VALID: ::core::primitive::bool =
 				true #(&& <#pod_field_types as pinapod::ZcValidate>::TRIVIALLY_VALID)*;
@@ -866,6 +876,8 @@ pub fn generate_enum(input: &syn::DeriveInput) -> TokenStream {
 		_ => quote! { <#native_ty>::from_le_bytes(self.0) },
 	};
 
+	let allow_large_stack = crate::host_allow_large_stack_frames();
+
 	quote! {
 		#[repr(transparent)]
 		#[derive(::core::clone::Clone, ::core::marker::Copy)]
@@ -878,6 +890,7 @@ pub fn generate_enum(input: &syn::DeriveInput) -> TokenStream {
 			}
 		}
 
+		#allow_large_stack
 		impl pinapod::ZcValidate for #zc_name {
 			#[inline]
 			#[allow(clippy::manual_range_patterns)]
@@ -982,6 +995,7 @@ pub fn generate_enum(input: &syn::DeriveInput) -> TokenStream {
 			}
 		}
 
+		#allow_large_stack
 		impl #enum_name {
 			/// Validate and attribute: a short buffer or an unknown
 			/// discriminant, named after this enum.
@@ -1027,6 +1041,7 @@ pub fn generate_enum(input: &syn::DeriveInput) -> TokenStream {
 			}
 		}
 
+		#allow_large_stack
 		impl #zc_name {
 			/// Try to convert the raw ZC value back to the enum.
 			#[allow(clippy::manual_range_patterns)]
@@ -1047,6 +1062,7 @@ pub fn generate_enum(input: &syn::DeriveInput) -> TokenStream {
 			}
 		}
 
+		#allow_large_stack
 		impl ::core::fmt::Display for #zc_name {
 			fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
 				match self.get() {
@@ -1061,6 +1077,7 @@ pub fn generate_enum(input: &syn::DeriveInput) -> TokenStream {
 			}
 		}
 
+		#allow_large_stack
 		impl ::core::fmt::Debug for #zc_name {
 			fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
 				match self.get() {
@@ -1202,5 +1219,46 @@ mod tests {
 
 		assert!(generated_u32.contains("PodU32"));
 		assert!(generated_u64.contains("PodU64"));
+	}
+
+	#[test]
+	fn generated_fixed_items_allow_host_large_stack_frames() {
+		let struct_input: syn::DeriveInput = syn::parse_quote! {
+			struct WideRecord {
+				a: [u8; 32],
+				b: u64,
+				c: u64,
+				d: u64,
+				e: u64,
+				f: u8,
+			}
+		};
+		let schema = Schema::parse(&struct_input).unwrap();
+		let struct_generated = generate(&schema).to_string();
+		assert!(
+			struct_generated.contains(
+				r#"cfg_attr (not (target_arch = "bpf") , allow (clippy :: large_stack_frames))"#
+			),
+			"expected host-only large_stack_frames allow on fixed struct impls: {struct_generated}"
+		);
+		assert!(
+			!struct_generated.contains("solana"),
+			"generated cfg_attr must not reference custom target_os values: {struct_generated}"
+		);
+
+		let enum_input: syn::DeriveInput = syn::parse_quote! {
+			#[repr(u8)]
+			enum Status {
+				Idle = 0,
+				Active = 1,
+			}
+		};
+		let enum_generated = generate_enum(&enum_input).to_string();
+		assert!(
+			enum_generated.contains(
+				r#"cfg_attr (not (target_arch = "bpf") , allow (clippy :: large_stack_frames))"#
+			),
+			"expected host-only large_stack_frames allow on fixed enum impls: {enum_generated}"
+		);
 	}
 }

@@ -79,6 +79,18 @@ mod fixed;
 mod schema;
 mod type_map;
 
+/// Suppress `clippy::large_stack_frames` on derive-generated items during host
+/// builds without affecting BPF targets or caller-written functions.
+///
+/// Using only the built-in `target_arch = "bpf"` predicate avoids triggering
+/// `unexpected_cfgs` in downstream crates that do not register custom `cfg`
+/// values.
+pub(crate) fn host_allow_large_stack_frames() -> TokenStream2 {
+	quote! {
+		#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]
+	}
+}
+
 /// Generates the `PinaPod` storage, reader, and writer for a struct or enum.
 ///
 /// # Struct options
