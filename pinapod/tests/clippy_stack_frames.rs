@@ -34,7 +34,7 @@ impl Drop for TempCrate {
 	}
 }
 
-const CLEAN_LIB_RS: &str = r"#![no_std]
+const CLEAN_LIB_RS: &str = r#"#![no_std]
 #![allow(clippy::inline_always, dead_code)]
 
 use pinapod::PinaPod;
@@ -88,6 +88,17 @@ pub struct CompactProfile {
 }
 
 #[derive(PinaPod)]
+#[pinapod(compact, codec = "table")]
+pub struct TableCompactProfile {
+	#[pinapod(skip_accessor, skip_patch)]
+	discriminator: [u8; 1],
+	pub owner: [u8; 32],
+	pub bump: u8,
+	pub display_name: pinapod::String<64>,
+	pub delegates: pinapod::Vec<[u8; 32], 8>,
+}
+
+#[derive(PinaPod)]
 #[pinapod(compact)]
 #[repr(u8)]
 pub enum CompactMessage {
@@ -100,7 +111,7 @@ pub enum CompactMessage {
 pub fn small_user_fn(input: u64) -> u64 {
 	input.wrapping_add(1)
 }
-";
+"#;
 
 const USER_OVERSIZED_FN: &str = r"
 pub fn oversized_user_fn() -> u8 {
@@ -166,6 +177,9 @@ large_stack_frames = "deny"
 		])
 		.current_dir(&temp.path)
 		.env("CARGO_TARGET_DIR", &target_dir)
+		.env_remove("RUSTFLAGS")
+		.env_remove("CARGO_ENCODED_RUSTFLAGS")
+		.env_remove("LLVM_PROFILE_FILE")
 		.output()
 		.unwrap_or_else(|error| panic!("failed to invoke cargo clippy: {error}"));
 	assert!(
@@ -192,6 +206,9 @@ large_stack_frames = "deny"
 		])
 		.current_dir(&temp.path)
 		.env("CARGO_TARGET_DIR", &target_dir)
+		.env_remove("RUSTFLAGS")
+		.env_remove("CARGO_ENCODED_RUSTFLAGS")
+		.env_remove("LLVM_PROFILE_FILE")
 		.output()
 		.unwrap_or_else(|error| panic!("failed to invoke cargo clippy on dirty fixture: {error}"));
 	assert!(

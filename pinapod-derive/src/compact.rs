@@ -5280,21 +5280,27 @@ mod tests {
 	#[test]
 	fn generated_compact_module_allows_host_large_stack_frames() {
 		for generated in [
-			generate_specialized(&Schema::parse(&syn::parse_quote! {
-				#[pinapod(compact)]
-				struct CompactRecord {
-					owner: [u8; 32],
-					label: pinapod::String<64>,
-				}
-			}).unwrap())
+			generate_specialized(
+				&Schema::parse(&syn::parse_quote! {
+					#[pinapod(compact)]
+					struct CompactRecord {
+						owner: [u8; 32],
+						label: pinapod::String<64>,
+					}
+				})
+				.unwrap(),
+			)
 			.to_string(),
-			generate_descriptor(&Schema::parse(&syn::parse_quote! {
-				#[pinapod(compact, codec = "table")]
-				struct TableCompactRecord {
-					owner: [u8; 32],
-					label: pinapod::String<64>,
-				}
-			}).unwrap())
+			generate_descriptor(
+				&Schema::parse(&syn::parse_quote! {
+					#[pinapod(compact, codec = "table")]
+					struct TableCompactRecord {
+						owner: [u8; 32],
+						label: pinapod::String<64>,
+					}
+				})
+				.unwrap(),
+			)
 			.to_string(),
 		] {
 			assert!(
