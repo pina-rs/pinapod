@@ -119,6 +119,8 @@
 	)
 )]
 
+#[doc(hidden)]
+pub mod descriptor;
 pub mod error;
 #[allow(
 	clippy::cast_lossless,

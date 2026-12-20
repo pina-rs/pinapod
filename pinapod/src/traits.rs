@@ -271,19 +271,113 @@ fn is_ascii_fast_max<const MAX: usize>(bytes: &[u8]) -> bool {
 	is_ascii_fast_long(bytes)
 }
 
-#[cold]
+#[inline(always)]
+const fn is_utf8_cont(byte: u8) -> bool {
+	(byte & 0xC0) == 0x80
+}
+
+/// Exact, allocation-free, zero-`unsafe` RFC 3629 UTF-8 validator.
+///
+/// Matches [`core::str::from_utf8`] on every byte sequence:
+/// - `0x00..=0x7F`: 1-byte ASCII
+/// - `0xC2..=0xDF`, `0x80..=0xBF`: 2-byte (`U+0080..=U+07FF`, rejects overlong `0xC0..=0xC1`)
+/// - `0xE0`, `0xA0..=0xBF`, `0x80..=0xBF`: 3-byte (`U+0800..=U+0FFF`, rejects overlong)
+/// - `0xE1..=0xEC | 0xEE..=0xEF`, `0x80..=0xBF`, `0x80..=0xBF`: 3-byte
+/// - `0xED`, `0x80..=0x9F`, `0x80..=0xBF`: 3-byte (rejects UTF-16 surrogates `U+D800..=U+DFFF`)
+/// - `0xF0`, `0x90..=0xBF`, `0x80..=0xBF`, `0x80..=0xBF`: 4-byte (`U+10000..=U+3FFFF`, rejects overlong)
+/// - `0xF1..=0xF3`, `0x80..=0xBF`, `0x80..=0xBF`, `0x80..=0xBF`: 4-byte
+/// - `0xF4`, `0x80..=0x8F`, `0x80..=0xBF`, `0x80..=0xBF`: 4-byte (rejects `> U+10FFFF`)
 #[inline(never)]
-fn validate_from_utf8_slow(bytes: &[u8]) -> Result<(), PinaPodError> {
-	if core::str::from_utf8(bytes).is_err() {
-		return Err(PinaPodError::InvalidUtf8);
+pub(crate) fn validate_utf8_rfc3629(bytes: &[u8]) -> Result<(), PinaPodError> {
+	let mut i = 0;
+
+	while let Some(chunk) = bytes.get(i..).and_then(<[u8]>::first_chunk::<8>) {
+		if (u64::from_ne_bytes(*chunk) & HIGH_BITS_64) != 0 {
+			break;
+		}
+
+		i += 8;
+	}
+
+	while i < bytes.len() {
+		let b0 = bytes[i];
+		i += 1;
+
+		if b0 < 0x80 {
+			continue;
+		}
+
+		if !(0xC2..=0xF4).contains(&b0) {
+			return Err(PinaPodError::InvalidUtf8);
+		}
+
+		let (lo, hi, extra): (u8, u8, usize) = if b0 < 0xE0 {
+			(0x80, 0xBF, 0)
+		} else if b0 < 0xF0 {
+			let (lo, hi) = match b0 {
+				0xE0 => (0xA0, 0xBF),
+				0xED => (0x80, 0x9F),
+				_ => (0x80, 0xBF),
+			};
+			(lo, hi, 1)
+		} else {
+			let (lo, hi) = match b0 {
+				0xF0 => (0x90, 0xBF),
+				0xF4 => (0x80, 0x8F),
+				_ => (0x80, 0xBF),
+			};
+			(lo, hi, 2)
+		};
+
+		let Some(&b1) = bytes.get(i) else {
+			return Err(PinaPodError::InvalidUtf8);
+		};
+
+		if b1 < lo || b1 > hi {
+			return Err(PinaPodError::InvalidUtf8);
+		}
+
+		i += 1;
+
+		let mut remaining = extra;
+		while remaining > 0 {
+			let Some(&cont) = bytes.get(i) else {
+				return Err(PinaPodError::InvalidUtf8);
+			};
+
+			if !is_utf8_cont(cont) {
+				return Err(PinaPodError::InvalidUtf8);
+			}
+
+			i += 1;
+			remaining -= 1;
+		}
 	}
 
 	Ok(())
 }
 
+#[cold]
+#[inline(never)]
+fn validate_from_utf8_slow(bytes: &[u8]) -> Result<(), PinaPodError> {
+	#[cfg(feature = "compact-descriptor")]
+	{
+		validate_utf8_rfc3629(bytes)
+	}
+
+	#[cfg(not(feature = "compact-descriptor"))]
+	{
+		if core::str::from_utf8(bytes).is_err() {
+			return Err(PinaPodError::InvalidUtf8);
+		}
+
+		Ok(())
+	}
+}
+
 /// Validate that `bytes` is valid UTF-8, taking an inline ASCII fast path
 /// specialized for a declared maximum byte length `MAX` and falling back to
-/// `core::str::from_utf8` for multi-byte sequences.
+/// full UTF-8 validation for multi-byte sequences.
 #[doc(hidden)]
 #[inline(always)]
 pub fn validate_from_utf8_max<const MAX: usize>(bytes: &[u8]) -> Result<(), PinaPodError> {
@@ -295,7 +389,7 @@ pub fn validate_from_utf8_max<const MAX: usize>(bytes: &[u8]) -> Result<(), Pina
 }
 
 /// Validate that `bytes` is valid UTF-8, taking an inline ASCII fast path and
-/// falling back to `core::str::from_utf8` for multi-byte sequences.
+/// falling back to full UTF-8 validation for multi-byte sequences.
 #[doc(hidden)]
 #[inline(always)]
 pub fn validate_from_utf8(bytes: &[u8]) -> Result<(), PinaPodError> {
@@ -303,19 +397,19 @@ pub fn validate_from_utf8(bytes: &[u8]) -> Result<(), PinaPodError> {
 }
 
 /// Validate that `bytes` is valid UTF-8 and return it as `&str`, using an inline
-/// ASCII fast path specialized for `MAX` before falling back to `core::str::from_utf8`.
+/// ASCII fast path specialized for `MAX` before falling back to full UTF-8 validation.
 #[doc(hidden)]
 #[inline(always)]
 pub fn str_from_utf8_max<const MAX: usize>(bytes: &[u8]) -> Result<&str, PinaPodError> {
 	validate_from_utf8_max::<MAX>(bytes)?;
 
 	// SAFETY: `validate_from_utf8_max` proved `bytes` is either pure ASCII (valid
-	// UTF-8) or accepted by `core::str::from_utf8`.
+	// UTF-8) or accepted by `core::str::from_utf8` / RFC 3629 validation.
 	Ok(unsafe { core::str::from_utf8_unchecked(bytes) })
 }
 
 /// Validate that `bytes` is valid UTF-8 and return it as `&str`, using the
-/// inline ASCII fast path before falling back to `core::str::from_utf8`.
+/// inline ASCII fast path before falling back to full UTF-8 validation.
 #[doc(hidden)]
 #[inline(always)]
 pub fn str_from_utf8(bytes: &[u8]) -> Result<&str, PinaPodError> {
@@ -461,9 +555,11 @@ impl<T: ZcElem, const PFX: usize> ZcValidate for PodOption<T, PFX> {
 /// 1. **Alignment == 1.** `core::mem::align_of::<Self>() == 1`, so casts
 ///    from `*const u8` are well-defined at any byte offset.
 ///
-/// 2. **No padding.** `Self` contains no padding bytes. Use
-///    `#[repr(transparent)]` over a single wrapped type, or `#[repr(C)]` /
-///    `#[repr(packed)]` composed only of `ZcElem` fields.
+/// 2. **No padding or uninitialized bytes.** `Self` contains no padding bytes
+///    and no uninitialized interior storage (such as `MaybeUninit` fields);
+///    every byte of every valid `Self` value is initialized. Use
+///    `#[repr(transparent)]` over a single initialized `ZcElem` type, or
+///    `#[repr(C)]` / `#[repr(packed)]` composed only of `ZcElem` fields.
 ///
 /// 3. **Validity invariant holds for every bit pattern.** It must be sound
 ///    to form `&Self` from any `size_of::<Self>()` bytes of *initialized*
@@ -1342,4 +1438,253 @@ where
 	T: ZcField,
 {
 	type Pod = PodOption<T::Pod, 1>;
+}
+
+/// Validate one compact header stored in `bytes`.
+///
+/// Used as a monomorphic validator pointer inside [`crate::descriptor::CompactSchemaDesc`]
+/// so the descriptor engine itself contains zero `unsafe` code.
+#[doc(hidden)]
+pub fn validate_header_bytes<H: ZcElem>(bytes: &[u8]) -> Result<(), PinaPodError> {
+	if bytes.len() < core::mem::size_of::<H>() {
+		return Err(PinaPodError::BufferTooSmall);
+	}
+
+	// SAFETY: `bytes.len() >= size_of::<H>()`, `bytes` is initialized memory,
+	// and `H: ZcElem` guarantees alignment one, no padding, and bit-pattern
+	// validity before `validate_ref` runs.
+	let header = unsafe { &*(bytes.as_ptr() as *const H) };
+	<H as ZcValidate>::validate_ref(header)
+}
+
+/// Validate `count` contiguous `T` elements stored in `bytes`.
+///
+/// Used as a monomorphic validator pointer inside [`crate::descriptor::CompactTailDesc`]
+/// so the descriptor engine itself contains zero `unsafe` code.
+#[doc(hidden)]
+pub fn validate_elem_slice_bytes<T: ZcElem>(
+	bytes: &[u8],
+	count: usize,
+) -> Result<(), PinaPodError> {
+	let Some(needed) = count.checked_mul(core::mem::size_of::<T>()) else {
+		return Err(PinaPodError::Overflow);
+	};
+
+	if bytes.len() < needed {
+		return Err(PinaPodError::BufferTooSmall);
+	}
+
+	// SAFETY: `bytes.len() >= count * size_of::<T>()`, `bytes` is initialized
+	// memory, and `T: ZcElem` guarantees alignment one, no padding, and
+	// bit-pattern validity before `validate_slice` runs.
+	let elems = unsafe { core::slice::from_raw_parts(bytes.as_ptr() as *const T, count) };
+	<T as ZcValidate>::validate_slice(elems)
+}
+
+/// Reinterpret a slice of `ZcElem` values as its underlying initialized bytes.
+///
+/// Used by descriptor-mode compact patches to pass vector payloads into
+/// [`crate::descriptor::TailEdit`] without requiring `unsafe` in the engine.
+///
+/// # Safety
+///
+/// Every byte of every element in `slice` must be initialized (which holds for
+/// all sound [`ZcElem`] implementations under invariant #2: no padding or
+/// uninitialized interior bytes).
+#[doc(hidden)]
+#[inline(always)]
+pub unsafe fn elem_slice_as_bytes<T: ZcElem>(slice: &[T]) -> &[u8] {
+	let byte_len = core::mem::size_of_val(slice);
+
+	// SAFETY: Caller guarantees every byte of every `T` in `slice` is
+	// initialized (`T: ZcElem` guarantees alignment one and no padding or
+	// uninitialized interior storage), and `slice` is a valid Rust slice so
+	// `byte_len <= isize::MAX`.
+	unsafe { core::slice::from_raw_parts(slice.as_ptr() as *const u8, byte_len) }
+}
+
+#[cfg(all(kani, feature = "kani"))]
+mod utf8_proofs {
+	use super::validate_from_utf8;
+	use super::validate_utf8_rfc3629;
+
+	/// Every 0..=4 byte sequence is accepted by `validate_utf8_rfc3629` if and
+	/// only if `core::str::from_utf8` accepts it.
+	#[kani::proof]
+	#[kani::unwind(6)]
+	fn utf8_rfc3629_matches_core_up_to_4_bytes() {
+		let bytes: [u8; 4] = kani::any();
+		let len: usize = kani::any();
+		kani::assume(len <= 4);
+
+		let slice = &bytes[..len];
+		assert_eq!(
+			validate_utf8_rfc3629(slice).is_ok(),
+			core::str::from_utf8(slice).is_ok()
+		);
+		assert_eq!(
+			validate_from_utf8(slice).is_ok(),
+			core::str::from_utf8(slice).is_ok()
+		);
+	}
+
+	/// Multi-character combinations (e.g. ASCII + 2/3/4-byte + trailing bytes)
+	/// match `core::str::from_utf8` identically.
+	#[kani::proof]
+	#[kani::unwind(8)]
+	fn utf8_rfc3629_matches_core_multi_sequence() {
+		let bytes: [u8; 6] = kani::any();
+		let len: usize = kani::any();
+		kani::assume(len <= 6);
+
+		let slice = &bytes[..len];
+		assert_eq!(
+			validate_utf8_rfc3629(slice).is_ok(),
+			core::str::from_utf8(slice).is_ok()
+		);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn assert_utf8_matches_core(bytes: &[u8]) {
+		let expected = core::str::from_utf8(bytes).is_ok();
+		assert_eq!(
+			validate_utf8_rfc3629(bytes).is_ok(),
+			expected,
+			"RFC 3629 validator disagreed with core::str::from_utf8 on {bytes:02X?}"
+		);
+		assert_eq!(
+			validate_from_utf8(bytes).is_ok(),
+			expected,
+			"validate_from_utf8 disagreed with core::str::from_utf8 on {bytes:02X?}"
+		);
+		assert_eq!(
+			str_from_utf8(bytes).is_ok(),
+			expected,
+			"str_from_utf8 disagreed with core::str::from_utf8 on {bytes:02X?}"
+		);
+	}
+
+	#[test]
+	fn utf8_rfc3629_matches_core_for_empty_and_all_1_and_2_byte_sequences() {
+		assert_utf8_matches_core(&[]);
+
+		for b0 in 0u8..=255 {
+			assert_utf8_matches_core(&[b0]);
+		}
+
+		for b0 in 0u8..=255 {
+			for b1 in 0u8..=255 {
+				assert_utf8_matches_core(&[b0, b1]);
+			}
+		}
+	}
+
+	#[test]
+	fn utf8_rfc3629_matches_core_for_3_byte_boundaries() {
+		let lead_bytes = [
+			0xDF, 0xE0, 0xE1, 0xEC, 0xED, 0xEE, 0xEF, 0xF0, 0xF4, 0xF5, 0xFF,
+		];
+		let b2_samples = [0x00, 0x7F, 0x80, 0x9F, 0xA0, 0xBF, 0xC0, 0xFF];
+
+		for b0 in lead_bytes {
+			for b1 in 0u8..=255 {
+				for b2 in b2_samples {
+					assert_utf8_matches_core(&[b0, b1, b2]);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn utf8_rfc3629_matches_core_for_4_byte_boundaries_and_truncations() {
+		let lead_bytes = [0xEF, 0xF0, 0xF1, 0xF3, 0xF4, 0xF5, 0xFE, 0xFF];
+		let cont_samples = [0x00, 0x7F, 0x80, 0x8F, 0x90, 0xBF, 0xC0, 0xFF];
+
+		for b0 in lead_bytes {
+			for b1 in 0u8..=255 {
+				for b2 in cont_samples {
+					// Truncated 3-byte prefix of a 4-byte lead
+					assert_utf8_matches_core(&[b0, b1, b2]);
+					for b3 in [0x7F, 0x80, 0xBF, 0xC0] {
+						assert_utf8_matches_core(&[b0, b1, b2, b3]);
+					}
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn utf8_rfc3629_matches_core_for_mixed_multibyte_and_ascii_sequences() {
+		// Valid mixed ASCII + 2/3/4-byte scalar values at boundary code points.
+		let valid_cases: &[&str] = &[
+			"hello",
+			"\u{007F}\u{0080}\u{07FF}\u{0800}\u{D7FF}\u{E000}\u{FFFF}\u{10000}\u{10FFFF}",
+			"prefix-café-日本語-🦀-suffix-with-long-ascii-tail-0123456789abcdef",
+		];
+
+		for case in valid_cases {
+			assert_utf8_matches_core(case.as_bytes());
+		}
+
+		// Invalid overlong, surrogate, out-of-range, and truncated sequences after ASCII.
+		let invalid_cases: &[&[u8]] = &[
+			b"abc\xC0\xAFdef",
+			b"abc\xC1\xBFdef",
+			b"abc\xE0\x9F\x80def",
+			b"abc\xED\xA0\x80def",
+			b"abc\xED\xBF\xBFdef",
+			b"abc\xF0\x8F\x80\x80def",
+			b"abc\xF4\x90\x80\x80def",
+			b"abc\xF5\x80\x80\x80def",
+			b"abc\xC2",
+			b"abc\xE2\x82",
+			b"abc\xF0\x9F\x98",
+		];
+
+		for case in invalid_cases {
+			assert_utf8_matches_core(case);
+		}
+	}
+
+	#[test]
+	fn descriptor_byte_helpers_validate_bounds_and_semantics() {
+		// Header byte validation: valid, invalid bool, and short buffer.
+		assert_eq!(validate_header_bytes::<PodBool>(&[0]), Ok(()));
+		assert_eq!(validate_header_bytes::<PodBool>(&[1]), Ok(()));
+		assert_eq!(
+			validate_header_bytes::<PodBool>(&[2]),
+			Err(PinaPodError::InvalidBool)
+		);
+		assert_eq!(
+			validate_header_bytes::<PodU16>(&[0]),
+			Err(PinaPodError::BufferTooSmall)
+		);
+
+		// Element slice byte validation: valid, invalid element, short buffer, overflow.
+		assert_eq!(validate_elem_slice_bytes::<PodBool>(&[0, 1], 2), Ok(()));
+		assert_eq!(
+			validate_elem_slice_bytes::<PodBool>(&[0, 2], 2),
+			Err(PinaPodError::InvalidBool)
+		);
+		assert_eq!(
+			validate_elem_slice_bytes::<PodU16>(&[0, 1, 2], 2),
+			Err(PinaPodError::BufferTooSmall)
+		);
+		assert_eq!(
+			validate_elem_slice_bytes::<PodU16>(&[], usize::MAX),
+			Err(PinaPodError::Overflow)
+		);
+
+		// elem_slice_as_bytes round-trip.
+		let vals = [PodU16::from(0x0102), PodU16::from(0x0304)];
+		assert_eq!(
+			// SAFETY: `PodU16` is a `ZcElem` with fully initialized bytes.
+			unsafe { elem_slice_as_bytes(&vals) },
+			&[0x02, 0x01, 0x04, 0x03]
+		);
+	}
 }

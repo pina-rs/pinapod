@@ -8,6 +8,15 @@ use crate::type_map::classify_compact_field;
 use crate::type_map::classify_field;
 use crate::type_map::validate_dynamic_prefix_args;
 
+/// Code-generation strategy for a compact struct schema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactCodec {
+	/// Specialized unrolled inline codegen per schema.
+	Inline,
+	/// Shared descriptor-driven codec engine backed by a schema table.
+	Table,
+}
+
 /// One `#[derive(PinaPod)]` struct input, parsed into the shape the layout
 /// generators consume.
 ///
@@ -34,6 +43,8 @@ pub struct Schema {
 	/// methods; frameworks re-export their own surface and use this to avoid
 	/// duplicating it.
 	pub no_inherent: bool,
+	/// Optional per-struct compact codec override (`codec = "inline"` or `codec = "table"`).
+	pub codec: Option<CompactCodec>,
 }
 
 /// The `#[pinapod(...)]` container attributes a derive or framework wrapper
@@ -48,6 +59,8 @@ pub struct LayoutOptions {
 	pub is_compact: bool,
 	/// Whether inherent helper methods were suppressed.
 	pub no_inherent: bool,
+	/// Optional compact codec strategy (`codec = "inline" | "table"`).
+	pub codec: Option<CompactCodec>,
 	/// The crate path generated code should name instead of `pinapod`, used
 	/// when a framework re-exports this crate under its own namespace.
 	pub crate_path: Option<syn::Path>,
@@ -120,6 +133,14 @@ impl Schema {
 
 		let is_compact = options.is_compact;
 
+		if options.codec.is_some() && !is_compact {
+			return Err(syn::Error::new_spanned(
+				&input.ident,
+				"`codec` requires `#[pinapod(compact)]`",
+			)
+			.to_compile_error());
+		}
+
 		// Classify fields.
 		let fields: Vec<SchemaField> = named_fields
 			.iter()
@@ -183,6 +204,7 @@ impl Schema {
 			fields,
 			is_compact,
 			no_inherent: options.no_inherent,
+			codec: options.codec,
 		})
 	}
 }
@@ -291,8 +313,28 @@ pub(crate) fn parse_layout(attrs: &[syn::Attribute]) -> syn::Result<LayoutOption
 				return Ok(());
 			}
 
+			if meta.path.is_ident("codec") {
+				if options.codec.is_some() {
+					return Err(meta.error("duplicate `codec` option"));
+				}
+
+				let lit: syn::LitStr = meta.value()?.parse()?;
+				options.codec = Some(match lit.value().as_str() {
+					"inline" => CompactCodec::Inline,
+					"table" => CompactCodec::Table,
+					_ => {
+						return Err(syn::Error::new_spanned(
+							lit,
+							"unsupported `codec` value; expected `\"inline\"` or `\"table\"`",
+						));
+					}
+				});
+				return Ok(());
+			}
+
 			Err(meta.error(
-				"unsupported PinaPod option; expected `compact`, `no_inherent`, or `crate = path`",
+				"unsupported PinaPod option; expected `compact`, `no_inherent`, `codec = \
+				 \"inline\" | \"table\"`, or `crate = path`",
 			))
 		})?;
 	}
@@ -417,5 +459,59 @@ mod tests {
 			.to_string();
 
 		assert!(error.contains("PodVec length prefix must be"));
+	}
+
+	#[test]
+	fn parses_and_validates_codec_option() {
+		let inline_input: DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "inline")]
+			struct InlineCodec {
+				value: u8,
+			}
+		};
+		let table_input: DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "table")]
+			struct TableCodec {
+				value: u8,
+			}
+		};
+		assert_eq!(
+			Schema::parse(&inline_input).unwrap().codec,
+			Some(CompactCodec::Inline)
+		);
+		assert_eq!(
+			Schema::parse(&table_input).unwrap().codec,
+			Some(CompactCodec::Table)
+		);
+
+		let invalid_value: DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "fast")]
+			struct InvalidCodec {
+				value: u8,
+			}
+		};
+		let err = parse_layout(&invalid_value.attrs).unwrap_err().to_string();
+		assert!(err.contains("unsupported `codec` value"));
+
+		let duplicate: DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "inline", codec = "table")]
+			struct DuplicateCodec {
+				value: u8,
+			}
+		};
+		let err = parse_layout(&duplicate.attrs).unwrap_err().to_string();
+		assert!(err.contains("duplicate `codec` option"));
+
+		let non_compact: DeriveInput = syn::parse_quote! {
+			#[pinapod(codec = "table")]
+			struct FixedWithCodec {
+				value: u8,
+			}
+		};
+		let err = Schema::parse(&non_compact)
+			.err()
+			.expect("codec without compact must fail")
+			.to_string();
+		assert!(err.contains("`codec` requires `#[pinapod(compact)]`"));
 	}
 }

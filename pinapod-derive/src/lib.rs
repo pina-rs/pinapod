@@ -145,7 +145,7 @@ fn derive(input: TokenStream) -> TokenStream {
 				.into();
 			}
 
-			if let Err(error) = validate_enum_attributes(&input, is_compact) {
+			if let Err(error) = validate_enum_attributes(&input, &options) {
 				return error.to_compile_error().into();
 			}
 
@@ -240,7 +240,18 @@ fn replace_pinapod_paths(input: TokenStream2, replacement: &TokenStream2) -> Tok
 	output
 }
 
-fn validate_enum_attributes(input: &DeriveInput, is_compact: bool) -> syn::Result<()> {
+fn validate_enum_attributes(
+	input: &DeriveInput,
+	options: &schema::LayoutOptions,
+) -> syn::Result<()> {
+	if options.codec.is_some() {
+		return Err(syn::Error::new_spanned(
+			&input.ident,
+			"`codec` is only supported on compact PinaPod structs",
+		));
+	}
+
+	let is_compact = options.is_compact;
 	let syn::Data::Enum(data) = &input.data else {
 		return Ok(());
 	};
@@ -319,8 +330,27 @@ mod tests {
 			.unwrap_err()
 			.to_string();
 
-		assert!(unknown_error.contains("expected `compact`, `no_inherent`, or `crate = path`"));
+		assert!(unknown_error.contains(
+			"expected `compact`, `no_inherent`, `codec = \"inline\" | \"table\"`, or `crate = \
+			 path`"
+		));
 		assert!(duplicate_error.contains("duplicate `compact` option"));
+	}
+
+	#[test]
+	fn enum_attributes_reject_codec_option() {
+		let input: DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "table")]
+			#[repr(u8)]
+			enum InvalidEnum {
+				A = 0,
+			}
+		};
+		let options = schema::parse_layout(&input.attrs).unwrap();
+		let error = validate_enum_attributes(&input, &options)
+			.unwrap_err()
+			.to_string();
+		assert!(error.contains("`codec` is only supported on compact PinaPod structs"));
 	}
 
 	#[test]

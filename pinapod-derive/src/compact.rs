@@ -10,6 +10,7 @@ use proc_macro2::TokenStream;
 use quote::format_ident;
 use quote::quote;
 
+use crate::schema::CompactCodec;
 use crate::schema::Schema;
 use crate::type_map::FieldKind;
 use crate::type_map::TailField;
@@ -20,7 +21,27 @@ use crate::type_map::option_inner_type;
 
 /// Generate the compact-layout header, tail views, patch type, and trait
 /// impls for one parsed struct schema.
+///
+/// Selects the descriptor-driven table engine when `#[pinapod(codec = "table")]`
+/// is set or when `pinapod-derive`'s `compact-descriptor` feature is enabled
+/// (unless overridden by `#[pinapod(codec = "inline")]`). Selection happens at
+/// macro-expansion time so consumer crates never receive a feature `#[cfg]`.
 pub fn generate(schema: &Schema) -> TokenStream {
+	let use_descriptor = match schema.codec {
+		Some(CompactCodec::Table) => true,
+		Some(CompactCodec::Inline) => false,
+		None => cfg!(feature = "compact-descriptor"),
+	};
+
+	if use_descriptor {
+		generate_descriptor(schema)
+	} else {
+		generate_specialized(schema)
+	}
+}
+
+/// Generate the specialized unrolled inline compact codec for one struct schema.
+pub fn generate_specialized(schema: &Schema) -> TokenStream {
 	let struct_name = &schema.name;
 	let vis = &schema.vis;
 	let module_name = format_ident!("__pinapod_compact_{}", struct_name);
@@ -3698,6 +3719,1206 @@ fn compute_offset_tokens(
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Descriptor-driven compact code generator
+// ---------------------------------------------------------------------------
+
+/// Generate the compact-layout companion surface backed by the shared
+/// `pinapod::descriptor` engine.
+///
+/// Non-generic schemas emit `const __DESC: CompactSchemaDesc<'static>` into
+/// `.rodata` via `core::mem::offset_of!`. Generic schemas assemble
+/// `CompactSchemaDesc<'_>` on the stack so type, const, and lifetime generics
+/// work without const-item restrictions.
+pub fn generate_descriptor(schema: &Schema) -> TokenStream {
+	let struct_name = &schema.name;
+	let vis = &schema.vis;
+	let module_name = format_ident!("__pinapod_compact_{}", struct_name);
+	let header_name = format_ident!("{}Header", struct_name);
+	let ref_name = format_ident!("{}Ref", struct_name);
+	let mut_name = format_ident!("{}Mut", struct_name);
+	let patch_name = format_ident!("{}Patch", struct_name);
+	let (_, ty_generics, _) = schema.generics.split_for_impl();
+
+	let header_ty = quote! { #header_name #ty_generics };
+
+	let header_ts = generate_header(schema, &header_name);
+	let (desc_items, desc_binding) = generate_descriptor_table(schema, &header_ty);
+	let trait_impl_ts =
+		generate_descriptor_trait_impl(schema, &header_ty, &ref_name, &desc_binding);
+	let ref_ts = generate_descriptor_ref(schema, &header_ty, &ref_name, &desc_binding);
+	let mut_ts = generate_descriptor_mut_stub(schema, &ref_name, &mut_name);
+	let patch_ts =
+		generate_descriptor_patch(schema, &header_ty, &ref_name, &patch_name, &desc_binding);
+	let diagnose_ts = generate_descriptor_diagnose(schema, &header_ty, &desc_binding);
+
+	quote! {
+		#[doc(hidden)]
+		#[allow(dead_code, non_snake_case, unused_imports)]
+		mod #module_name {
+			use super::*;
+
+			use ::core::option::Option::{self, None, Some};
+			use ::core::result::Result::{self, Err, Ok};
+			use ::core::primitive::{bool, isize, str, u8, u16, u32, u64, usize};
+
+			const fn __pinapod_gcd(mut left: usize, mut right: usize) -> usize {
+				while right != 0 {
+					let remainder = left % right;
+					left = right;
+					right = remainder;
+				}
+
+				left
+			}
+
+			#header_ts
+			#desc_items
+			#trait_impl_ts
+			#ref_ts
+			#mut_ts
+			#patch_ts
+			#diagnose_ts
+		}
+
+		#[allow(unused_imports)]
+		#vis use #module_name::{#header_name, #patch_name, #ref_name};
+	}
+}
+
+fn generate_descriptor_table(
+	schema: &Schema,
+	header_ty: &TokenStream,
+) -> (TokenStream, TokenStream) {
+	let struct_name = &schema.name;
+	let (_, ty_generics, _) = schema.generics.split_for_impl();
+
+	let tail_descs: Vec<TokenStream> = schema
+		.tail_fields()
+		.map(|f| {
+			let fname = &f.name;
+
+			match &f.kind {
+				FieldKind::Tail(TailField::Segment {
+					presence: TailPresence::Always,
+					payload: TailPayload::String { max, pfx },
+				}) => {
+					let len_name = format_ident!("__{}_len", fname);
+					let pfx_u8 = *pfx as u8;
+					quote! {
+						pinapod::descriptor::CompactTailDesc {
+							kind: pinapod::descriptor::TailKind::String,
+							hdr_offset: ::core::mem::offset_of!(#header_ty, #len_name),
+							pfx: #pfx_u8,
+							max: #max as usize,
+							elem_size: 1,
+							validate_elems: None,
+						}
+					}
+				}
+				FieldKind::Tail(TailField::Segment {
+					presence: TailPresence::Always,
+					payload: TailPayload::Vec { elem, max, pfx },
+				}) => {
+					let len_name = format_ident!("__{}_len", fname);
+					let mapped_elem = map_to_pod_type(elem);
+					let pfx_u8 = *pfx as u8;
+					quote! {
+						pinapod::descriptor::CompactTailDesc {
+							kind: pinapod::descriptor::TailKind::Vec,
+							hdr_offset: ::core::mem::offset_of!(#header_ty, #len_name),
+							pfx: #pfx_u8,
+							max: #max as usize,
+							elem_size: ::core::mem::size_of::<#mapped_elem>(),
+							validate_elems: if <#mapped_elem as pinapod::ZcValidate>::TRIVIALLY_VALID {
+								None
+							} else {
+								Some(
+									pinapod::traits::validate_elem_slice_bytes::<#mapped_elem>
+										as fn(&[u8], usize) -> Result<(), pinapod::PinaPodError>,
+								)
+							},
+						}
+					}
+				}
+				FieldKind::Tail(TailField::Segment {
+					presence: TailPresence::OptionTag,
+					payload: TailPayload::String { max, pfx },
+				}) => {
+					let tag_name = format_ident!("__{}_tag", fname);
+					let pfx_u8 = *pfx as u8;
+					quote! {
+						pinapod::descriptor::CompactTailDesc {
+							kind: pinapod::descriptor::TailKind::OptionString,
+							hdr_offset: ::core::mem::offset_of!(#header_ty, #tag_name),
+							pfx: #pfx_u8,
+							max: #max as usize,
+							elem_size: 1,
+							validate_elems: None,
+						}
+					}
+				}
+				FieldKind::Tail(TailField::Segment {
+					presence: TailPresence::OptionTag,
+					payload: TailPayload::Vec { elem, max, pfx },
+				}) => {
+					let tag_name = format_ident!("__{}_tag", fname);
+					let mapped_elem = map_to_pod_type(elem);
+					let pfx_u8 = *pfx as u8;
+					quote! {
+						pinapod::descriptor::CompactTailDesc {
+							kind: pinapod::descriptor::TailKind::OptionVec,
+							hdr_offset: ::core::mem::offset_of!(#header_ty, #tag_name),
+							pfx: #pfx_u8,
+							max: #max as usize,
+							elem_size: ::core::mem::size_of::<#mapped_elem>(),
+							validate_elems: if <#mapped_elem as pinapod::ZcValidate>::TRIVIALLY_VALID {
+								None
+							} else {
+								Some(
+									pinapod::traits::validate_elem_slice_bytes::<#mapped_elem>
+										as fn(&[u8], usize) -> Result<(), pinapod::PinaPodError>,
+								)
+							},
+						}
+					}
+				}
+				_ => unreachable!(),
+			}
+		})
+		.collect();
+
+	let validate_header_expr = quote! {
+		if <#header_ty as pinapod::ZcValidate>::TRIVIALLY_VALID {
+			None
+		} else {
+			Some(
+				pinapod::traits::validate_header_bytes::<#header_ty>
+					as fn(&[u8]) -> Result<(), pinapod::PinaPodError>,
+			)
+		}
+	};
+
+	if schema.generics.params.is_empty() {
+		let desc_items = quote! {
+			const __PINAPOD_TAILS: &[pinapod::descriptor::CompactTailDesc] = &[
+				#( #tail_descs, )*
+			];
+
+			const __DESC: pinapod::descriptor::CompactSchemaDesc<'static> =
+				pinapod::descriptor::CompactSchemaDesc {
+					header_size: ::core::mem::size_of::<#header_ty>(),
+					min_size: ::core::mem::size_of::<#header_ty>(),
+					max_size: <#struct_name as pinapod::PinaPodCompact>::MAX_SIZE,
+					tail_alignment: <#struct_name as pinapod::PinaPodCompact>::TAIL_ALIGNMENT,
+					validate_header: #validate_header_expr,
+					tails: __PINAPOD_TAILS,
+				};
+		};
+		let desc_binding = quote! {
+			let __pinapod_desc = &__DESC;
+		};
+		(desc_items, desc_binding)
+	} else {
+		let tail_count = tail_descs.len();
+		let desc_binding = quote! {
+			let __pinapod_tails: [pinapod::descriptor::CompactTailDesc; #tail_count] = [
+				#( #tail_descs, )*
+			];
+			let __pinapod_desc = &pinapod::descriptor::CompactSchemaDesc {
+				header_size: ::core::mem::size_of::<#header_ty>(),
+				min_size: ::core::mem::size_of::<#header_ty>(),
+				max_size: <#struct_name #ty_generics as pinapod::PinaPodCompact>::MAX_SIZE,
+				tail_alignment: <#struct_name #ty_generics as pinapod::PinaPodCompact>::TAIL_ALIGNMENT,
+				validate_header: #validate_header_expr,
+				tails: &__pinapod_tails,
+			};
+		};
+		(TokenStream::new(), desc_binding)
+	}
+}
+
+fn generate_descriptor_trait_impl(
+	schema: &Schema,
+	header_ty: &TokenStream,
+	ref_name: &syn::Ident,
+	desc_binding: &TokenStream,
+) -> TokenStream {
+	let struct_name = &schema.name;
+	let (impl_generics, ty_generics, where_clause) = schema.generics.split_for_impl();
+	let bounds = compact_bounds(schema);
+	let where_clause_with_bounds = where_clause_with_bounds(where_clause, bounds.iter());
+	let max_size = compact_max_size(schema, header_ty);
+	let tail_alignment = compact_tail_alignment(schema);
+	let elided_lifetime: syn::Lifetime = syn::parse_quote!('_);
+	let ref_elided_ty = type_with_leading_lifetime(ref_name, &schema.generics, &elided_lifetime);
+	let schema_proofs = build_schema_proofs(schema);
+	let size_ident = fresh_ident(&schema.generics, "size");
+
+	quote! {
+		impl #impl_generics pinapod::PinaPod for #struct_name #ty_generics #where_clause_with_bounds {}
+
+		unsafe impl #impl_generics pinapod::PinaPodCompact for #struct_name #ty_generics #where_clause_with_bounds {
+			type Header = #header_ty;
+			const MIN_SIZE: usize = ::core::mem::size_of::<#header_ty>();
+			const MAX_SIZE: usize = #max_size;
+			const TAIL_ALIGNMENT: usize = #tail_alignment;
+			const HEADER_SIZE: usize = ::core::mem::size_of::<#header_ty>();
+
+			#[inline]
+			fn validate_storage_len(#size_ident: usize) -> Result<(), pinapod::PinaPodError> {
+				#desc_binding
+				pinapod::descriptor::validate_storage_len(__pinapod_desc, #size_ident)
+			}
+
+			#[inline]
+			fn validate(data: &[u8]) -> Result<(), pinapod::PinaPodError> {
+				#( #schema_proofs )*
+				<#ref_elided_ty as __PinaPodRefInternal>::validate_with_len(data).map(|_| ())
+			}
+
+			#[inline]
+			fn validate_layout(data: &[u8]) -> Result<(), pinapod::PinaPodError> {
+				#desc_binding
+				pinapod::descriptor::validate_layout(__pinapod_desc, data)
+			}
+		}
+	}
+}
+
+fn generate_descriptor_ref(
+	schema: &Schema,
+	header_ty: &TokenStream,
+	ref_name: &syn::Ident,
+	desc_binding: &TokenStream,
+) -> TokenStream {
+	let struct_name = &schema.name;
+	let (_, struct_ty_generics, where_clause) = schema.generics.split_for_impl();
+	let data_lifetime = fresh_lifetime(&schema.generics, "__pinapod_data");
+	let ref_generics = generics_with_lifetime(&schema.generics, &data_lifetime);
+	let (ref_impl_generics, ref_ty_generics, _) = ref_generics.split_for_impl();
+	let bounds = compact_bounds(schema);
+	let where_clause_with_bounds = where_clause_with_bounds(where_clause, bounds.iter());
+	let (marker_field, marker_init) = generic_marker_tokens(&schema.generics);
+
+	let tail_fields: Vec<_> = schema.tail_fields().collect();
+	let tail_pod_types: Vec<_> = tail_fields
+		.iter()
+		.filter_map(|field| {
+			match &field.kind {
+				FieldKind::Tail(TailField::Segment {
+					payload: TailPayload::Vec { elem, .. },
+					..
+				}) => Some(map_to_pod_type(elem)),
+				_ => None,
+			}
+		})
+		.collect();
+
+	let mut accessors = Vec::new();
+
+	for (i, f) in tail_fields.iter().enumerate() {
+		let fname = &f.name;
+
+		match &f.kind {
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::Always,
+				payload: TailPayload::String { .. },
+			}) => {
+				accessors.push(quote! {
+					/// The active string bytes of this tail field.
+					#[inline]
+					pub fn #fname(&self) -> &#data_lifetime str {
+						#desc_binding
+						let (__offset, __byte_len) =
+							pinapod::descriptor::tail_range(__pinapod_desc, self.data, #i)
+								.unwrap_or((0, 0));
+						unsafe {
+							let __ptr = self.data.as_ptr().add(__offset);
+							let __slice = ::core::slice::from_raw_parts(__ptr, __byte_len);
+							::core::str::from_utf8_unchecked(__slice)
+						}
+					}
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::Always,
+				payload: TailPayload::Vec { elem, .. },
+			}) => {
+				let mapped_elem = map_to_pod_type(elem);
+				accessors.push(quote! {
+					/// The active elements of this tail field.
+					#[inline]
+					pub fn #fname(&self) -> &#data_lifetime [#mapped_elem] {
+						#desc_binding
+						let (__offset, __count) =
+							pinapod::descriptor::tail_range(__pinapod_desc, self.data, #i)
+								.unwrap_or((0, 0));
+						unsafe {
+							let __ptr = self.data.as_ptr().add(__offset) as *const #mapped_elem;
+							::core::slice::from_raw_parts(__ptr, __count)
+						}
+					}
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::OptionTag,
+				payload: TailPayload::String { .. },
+			}) => {
+				accessors.push(quote! {
+					/// The active string bytes, or `None` when the option tag is
+					/// absent.
+					#[inline]
+					pub fn #fname(&self) -> Option<&#data_lifetime str> {
+						#desc_binding
+						let (__offset, __byte_len) =
+							pinapod::descriptor::tail_range(__pinapod_desc, self.data, #i)?;
+						unsafe {
+							let __ptr = self.data.as_ptr().add(__offset);
+							let __slice = ::core::slice::from_raw_parts(__ptr, __byte_len);
+							Some(::core::str::from_utf8_unchecked(__slice))
+						}
+					}
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::OptionTag,
+				payload: TailPayload::Vec { elem, .. },
+			}) => {
+				let mapped_elem = map_to_pod_type(elem);
+				accessors.push(quote! {
+					/// The active elements, or `None` when the option tag is
+					/// absent.
+					#[inline]
+					pub fn #fname(&self) -> Option<&#data_lifetime [#mapped_elem]> {
+						#desc_binding
+						let (__offset, __count) =
+							pinapod::descriptor::tail_range(__pinapod_desc, self.data, #i)?;
+						unsafe {
+							let __ptr = self.data.as_ptr().add(__offset) as *const #mapped_elem;
+							Some(::core::slice::from_raw_parts(__ptr, __count))
+						}
+					}
+				});
+			}
+			_ => unreachable!(),
+		}
+	}
+
+	let mut to_native_inits: Vec<TokenStream> = schema
+		.inline_fields()
+		.map(|f| {
+			let name = &f.name;
+			let ty = &f.ty;
+			quote! { #name: <#ty as pinapod::FromZc>::from_zc(&self.header().#name)?, }
+		})
+		.collect();
+
+	let mut eq_checks: Vec<TokenStream> = schema
+		.inline_fields()
+		.map(|f| {
+			let name = &f.name;
+			quote! { self.header().#name == other.header().#name }
+		})
+		.collect();
+
+	let mut hash_stmts: Vec<TokenStream> = schema
+		.inline_fields()
+		.map(|f| {
+			let name = &f.name;
+			quote! { self.header().#name.hash(state); }
+		})
+		.collect();
+
+	let mut debug_fields: Vec<TokenStream> = schema
+		.inline_fields()
+		.map(|f| {
+			let name = &f.name;
+			quote! { .field(stringify!(#name), &self.header().#name) }
+		})
+		.collect();
+
+	for f in schema.tail_fields() {
+		let fname = &f.name;
+		let declared = &f.ty;
+
+		match &f.kind {
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::Always,
+				payload: TailPayload::String { .. },
+			}) => {
+				to_native_inits.push(quote! {
+					#fname: {
+						let mut value = <#declared as ::core::default::Default>::default();
+						value.try_set(self.#fname())?;
+						value
+					},
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::Always,
+				payload: TailPayload::Vec { .. },
+			}) => {
+				to_native_inits.push(quote! {
+					#fname: {
+						let mut value = <#declared as ::core::default::Default>::default();
+						value.try_set_from_slice(self.#fname())?;
+						value
+					},
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::OptionTag,
+				payload: TailPayload::String { .. },
+			}) => {
+				let inner = option_inner_type(declared);
+				to_native_inits.push(quote! {
+					#fname: match self.#fname() {
+						Some(value) => {
+							let mut field = <#inner as ::core::default::Default>::default();
+							field.try_set(value)?;
+							Some(field)
+						}
+						None => None,
+					},
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::OptionTag,
+				payload: TailPayload::Vec { .. },
+			}) => {
+				let inner = option_inner_type(declared);
+				to_native_inits.push(quote! {
+					#fname: match self.#fname() {
+						Some(value) => {
+							let mut field = <#inner as ::core::default::Default>::default();
+							field.try_set_from_slice(value)?;
+							Some(field)
+						}
+						None => None,
+					},
+				});
+			}
+			_ => unreachable!(),
+		}
+
+		eq_checks.push(quote! { self.#fname() == other.#fname() });
+		hash_stmts.push(quote! { self.#fname().hash(state); });
+		debug_fields.push(quote! { .field(stringify!(#fname), &self.#fname()) });
+	}
+
+	let compose_where = |extra: Vec<TokenStream>| -> TokenStream {
+		let mut predicates = match where_clause {
+			Some(existing) => {
+				existing
+					.predicates
+					.iter()
+					.map(|predicate| quote! { #predicate })
+					.collect::<Vec<_>>()
+			}
+			None => Vec::new(),
+		};
+
+		predicates.extend(bounds.iter().cloned());
+		predicates.extend(extra);
+
+		if predicates.is_empty() {
+			return quote! {};
+		}
+
+		quote! { where #(#predicates,)* }
+	};
+
+	let inline_pods: Vec<TokenStream> = schema
+		.inline_fields()
+		.map(|f| map_to_pod_type(&f.ty))
+		.collect();
+
+	let value_bound = |trait_path: TokenStream| -> Vec<TokenStream> {
+		inline_pods
+			.iter()
+			.chain(tail_pod_types.iter())
+			.map(|pod| quote! { #pod: #trait_path })
+			.collect()
+	};
+
+	let ref_partial_eq_where = compose_where(value_bound(quote! { ::core::cmp::PartialEq }));
+	let ref_eq_where = compose_where(value_bound(quote! { ::core::cmp::Eq }));
+	let ref_hash_where = compose_where(value_bound(quote! { ::core::hash::Hash }));
+	let ref_debug_where = compose_where(value_bound(quote! { ::core::fmt::Debug }));
+	let ref_to_native_where = compose_where(
+		schema
+			.inline_fields()
+			.map(|f| {
+				let ty = &f.ty;
+				quote! { #ty: pinapod::FromZc }
+			})
+			.collect(),
+	);
+	let struct_name_literal = struct_name.to_string();
+
+	quote! {
+		pub struct #ref_name #ref_generics #where_clause_with_bounds {
+			data: &#data_lifetime [u8],
+			encoded_len: usize,
+			__pinapod_borrow_marker: ::core::marker::PhantomData<
+				&#data_lifetime (#header_ty, #(#tail_pod_types,)*)
+			>,
+			#marker_field
+		}
+
+		impl #ref_impl_generics ::core::ops::Deref for #ref_name #ref_ty_generics #where_clause_with_bounds {
+			type Target = #header_ty;
+			#[inline(always)]
+			fn deref(&self) -> &#header_ty {
+				self.header()
+			}
+		}
+
+		trait __PinaPodRefInternal {
+			fn validate_with_len(data: &[u8]) -> Result<usize, pinapod::PinaPodError>;
+		}
+
+		impl #ref_impl_generics __PinaPodRefInternal for #ref_name #ref_ty_generics #where_clause_with_bounds {
+			#[inline]
+			fn validate_with_len(data: &[u8]) -> Result<usize, pinapod::PinaPodError> {
+				#desc_binding
+				pinapod::descriptor::validate_with_len(__pinapod_desc, data)
+			}
+		}
+
+		impl #ref_impl_generics #ref_name #ref_ty_generics #where_clause_with_bounds {
+			/// Validate `data` and return a read-only view over it.
+			#[inline]
+			pub fn new(data: &#data_lifetime [u8]) -> Result<Self, pinapod::PinaPodError> {
+				let encoded_len = <Self as __PinaPodRefInternal>::validate_with_len(data)?;
+				Ok(Self {
+					data,
+					encoded_len,
+					__pinapod_borrow_marker: ::core::marker::PhantomData,
+					#marker_init
+				})
+			}
+
+			#[inline(always)]
+			fn header(&self) -> &#data_lifetime #header_ty {
+				unsafe { &*(self.data.as_ptr() as *const #header_ty) }
+			}
+
+			/// The encoded length of the active value, excluding spare capacity.
+			#[inline(always)]
+			pub fn encoded_len(&self) -> usize {
+				self.encoded_len
+			}
+
+			/// The physical allocation length the view was built from.
+			#[inline(always)]
+			pub fn storage_len(&self) -> usize {
+				self.data.len()
+			}
+
+			/// The bytes a compact update may still claim without a resize.
+			#[inline(always)]
+			pub fn spare_capacity(&self) -> usize {
+				self.data.len() - self.encoded_len
+			}
+
+			#( #accessors )*
+		}
+
+		impl #ref_impl_generics #ref_name #ref_ty_generics #ref_to_native_where {
+			/// Materialize the declared schema type from this view.
+			#[inline]
+			pub fn to_native(
+				&self,
+			) -> Result<#struct_name #struct_ty_generics, pinapod::PinaPodError> {
+				Ok(#struct_name {
+					#( #to_native_inits )*
+				})
+			}
+		}
+
+		impl #ref_impl_generics ::core::cmp::PartialEq for #ref_name #ref_ty_generics #ref_partial_eq_where {
+			fn eq(&self, other: &Self) -> bool {
+				true
+				#(&& #eq_checks)*
+			}
+		}
+
+		impl #ref_impl_generics ::core::cmp::Eq for #ref_name #ref_ty_generics #ref_eq_where {}
+
+		impl #ref_impl_generics ::core::hash::Hash for #ref_name #ref_ty_generics #ref_hash_where {
+			fn hash<__State: ::core::hash::Hasher>(&self, state: &mut __State) {
+				#( #hash_stmts )*
+			}
+		}
+
+		impl #ref_impl_generics ::core::fmt::Debug for #ref_name #ref_ty_generics #ref_debug_where {
+			fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+				formatter
+					.debug_struct(#struct_name_literal)
+					#( #debug_fields )*
+					.finish()
+			}
+		}
+	}
+}
+
+/// Private stub preserving the module-private `*Mut` type contract without
+/// emitting unused staged-commit codegen.
+fn generate_descriptor_mut_stub(
+	schema: &Schema,
+	ref_name: &syn::Ident,
+	mut_name: &syn::Ident,
+) -> TokenStream {
+	let (_, _, where_clause) = schema.generics.split_for_impl();
+	let data_lifetime = fresh_lifetime(&schema.generics, "__pinapod_data");
+	let mut_generics = generics_with_lifetime(&schema.generics, &data_lifetime);
+	let (mut_impl_generics, mut_ty_generics, _) = mut_generics.split_for_impl();
+	let bounds = compact_bounds(schema);
+	let where_clause_with_bounds = where_clause_with_bounds(where_clause, bounds.iter());
+	let elided_lifetime: syn::Lifetime = syn::parse_quote!('_);
+	let ref_elided_ty = type_with_leading_lifetime(ref_name, &schema.generics, &elided_lifetime);
+	let (marker_field, marker_init) = generic_marker_tokens(&schema.generics);
+
+	quote! {
+		struct #mut_name #mut_generics #where_clause_with_bounds {
+			data: &#data_lifetime mut [u8],
+			#marker_field
+		}
+
+		impl #mut_impl_generics #mut_name #mut_ty_generics #where_clause_with_bounds {
+			#[inline]
+			pub fn new(data: &#data_lifetime mut [u8]) -> Result<Self, pinapod::PinaPodError> {
+				let _ = <#ref_elided_ty as __PinaPodRefInternal>::validate_with_len(data)?;
+				Ok(Self {
+					data,
+					#marker_init
+				})
+			}
+		}
+	}
+}
+
+fn generate_descriptor_patch(
+	schema: &Schema,
+	header_ty: &TokenStream,
+	ref_name: &syn::Ident,
+	patch_name: &syn::Ident,
+	desc_binding: &TokenStream,
+) -> TokenStream {
+	let struct_name = &schema.name;
+	let patch_lifetime = fresh_lifetime(&schema.generics, "__pinapod_patch");
+	let call_lifetime = fresh_lifetime(&schema.generics, "__pinapod_call");
+	let patch_generics = generics_with_lifetime(&schema.generics, &patch_lifetime);
+	let (patch_impl_generics, patch_ty_generics, patch_where_clause) =
+		patch_generics.split_for_impl();
+	let (impl_generics, ty_generics, where_clause) = schema.generics.split_for_impl();
+	let bounds = compact_bounds(schema);
+	let patch_where_clause_with_bounds =
+		where_clause_with_bounds(patch_where_clause, bounds.iter());
+	let where_clause_with_bounds = where_clause_with_bounds(where_clause, bounds.iter());
+	let patch_call_ty = type_with_leading_lifetime(patch_name, &schema.generics, &call_lifetime);
+	let ref_call_ty = type_with_leading_lifetime(ref_name, &schema.generics, &call_lifetime);
+	let elided_lifetime: syn::Lifetime = syn::parse_quote!('_);
+	let patch_elided_ty =
+		type_with_leading_lifetime(patch_name, &schema.generics, &elided_lifetime);
+	let (marker_field, marker_init) = generic_marker_tokens(&schema.generics);
+
+	let mut fields = Vec::new();
+	let mut field_inits = Vec::new();
+	let mut builders = Vec::new();
+	let mut inline_input_validations = Vec::new();
+	let mut init_inline_writes = Vec::new();
+	let mut tail_edit_exprs = Vec::new();
+
+	for field in &schema.fields {
+		if field.skip_patch {
+			if matches!(field.kind, FieldKind::Tail(_)) {
+				tail_edit_exprs.push(quote! { pinapod::descriptor::TailEdit::Keep });
+			}
+
+			continue;
+		}
+
+		let name = &field.name;
+		field_inits.push(quote! { #name: None });
+
+		match &field.kind {
+			FieldKind::Inline => {
+				let pod_ty = map_to_pod_type(&field.ty);
+				fields.push(quote! { #name: Option<#pod_ty> });
+
+				if let Some(inner) = option_inner_type(&field.ty) {
+					builders.push(quote! {
+						#[inline(always)]
+						pub fn #name(
+							mut self,
+							value: impl pinapod::traits::IntoPodOption<#inner>,
+						) -> Self {
+							self.#name = Some(
+								pinapod::traits::IntoPodOption::into_pod_option(value),
+							);
+							self
+						}
+					});
+				} else if let syn::Type::Array(array) = &field.ty {
+					let element = &array.elem;
+					let length = &array.len;
+					builders.push(quote! {
+						#[inline(always)]
+						pub fn #name(
+							mut self,
+							value: impl pinapod::traits::IntoPodArray<#element, #length>,
+						) -> Self {
+							self.#name = Some(
+								pinapod::traits::IntoPodArray::into_pod_array(value),
+							);
+							self
+						}
+					});
+				} else {
+					builders.push(quote! {
+						#[inline(always)]
+						pub fn #name(mut self, value: impl Into<#pod_ty>) -> Self {
+							self.#name = Some(value.into());
+							self
+						}
+					});
+				}
+
+				inline_input_validations.push(quote! {
+					if let Some(value) = &self.#name {
+						<#pod_ty as pinapod::ZcValidate>::validate_ref(value)?;
+					}
+				});
+				init_inline_writes.push(quote! {
+					if let Some(value) = self.#name {
+						__hdr.#name = value;
+					}
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::Always,
+				payload: TailPayload::String { .. },
+			}) => {
+				fields.push(quote! { #name: Option<&#patch_lifetime str> });
+				builders.push(quote! {
+					#[inline(always)]
+					pub fn #name(mut self, value: &#patch_lifetime str) -> Self {
+						self.#name = Some(value);
+						self
+					}
+				});
+				tail_edit_exprs.push(quote! {
+					match self.#name {
+						Some(value) => pinapod::descriptor::TailEdit::Replace {
+							bytes: value.as_bytes(),
+							count: value.len(),
+						},
+						None => pinapod::descriptor::TailEdit::Keep,
+					}
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::Always,
+				payload: TailPayload::Vec { elem, .. },
+			}) => {
+				let mapped_elem = map_to_pod_type(elem);
+				let replace = format_ident!("replace_{}", name);
+				fields.push(quote! { #name: Option<&#patch_lifetime [#mapped_elem]> });
+				builders.push(quote! {
+					#[inline(always)]
+					pub fn #replace(mut self, value: &#patch_lifetime [#mapped_elem]) -> Self {
+						self.#name = Some(value);
+						self
+					}
+				});
+				tail_edit_exprs.push(quote! {
+					match self.#name {
+						Some(value) => pinapod::descriptor::TailEdit::Replace {
+							bytes: unsafe { pinapod::traits::elem_slice_as_bytes(value) },
+							count: value.len(),
+						},
+						None => pinapod::descriptor::TailEdit::Keep,
+					}
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::OptionTag,
+				payload: TailPayload::String { .. },
+			}) => {
+				fields.push(quote! { #name: Option<Option<&#patch_lifetime str>> });
+				builders.push(quote! {
+					#[inline(always)]
+					pub fn #name(mut self, value: Option<&#patch_lifetime str>) -> Self {
+						self.#name = Some(value);
+						self
+					}
+				});
+				tail_edit_exprs.push(quote! {
+					match self.#name {
+						Some(Some(value)) => pinapod::descriptor::TailEdit::Replace {
+							bytes: value.as_bytes(),
+							count: value.len(),
+						},
+						Some(None) => pinapod::descriptor::TailEdit::Clear,
+						None => pinapod::descriptor::TailEdit::Keep,
+					}
+				});
+			}
+			FieldKind::Tail(TailField::Segment {
+				presence: TailPresence::OptionTag,
+				payload: TailPayload::Vec { elem, .. },
+			}) => {
+				let mapped_elem = map_to_pod_type(elem);
+				let replace = format_ident!("replace_{}", name);
+				fields.push(quote! { #name: Option<Option<&#patch_lifetime [#mapped_elem]>> });
+				builders.push(quote! {
+					#[inline(always)]
+					pub fn #replace(
+						mut self,
+						value: Option<&#patch_lifetime [#mapped_elem]>,
+					) -> Self {
+						self.#name = Some(value);
+						self
+					}
+				});
+				tail_edit_exprs.push(quote! {
+					match self.#name {
+						Some(Some(value)) => pinapod::descriptor::TailEdit::Replace {
+							bytes: unsafe { pinapod::traits::elem_slice_as_bytes(value) },
+							count: value.len(),
+						},
+						Some(None) => pinapod::descriptor::TailEdit::Clear,
+						None => pinapod::descriptor::TailEdit::Keep,
+					}
+				});
+			}
+		}
+	}
+
+	let tail_count = tail_edit_exprs.len();
+
+	let validate_inline_method = if inline_input_validations.is_empty() {
+		quote! {
+			#[inline(always)]
+			fn validate_inline(&self) -> Result<(), pinapod::PinaPodError> {
+				Ok(())
+			}
+		}
+	} else {
+		quote! {
+			#[inline(always)]
+			fn validate_inline(&self) -> Result<(), pinapod::PinaPodError> {
+				if <#header_ty as pinapod::ZcValidate>::TRIVIALLY_VALID {
+					return Ok(());
+				}
+
+				#( #inline_input_validations )*
+				Ok(())
+			}
+		}
+	};
+
+	let write_inline_method = if init_inline_writes.is_empty() {
+		quote! {
+			#[inline(always)]
+			fn write_inline(&self, _data: &mut [u8]) {}
+		}
+	} else {
+		quote! {
+			#[inline(always)]
+			fn write_inline(&self, __data: &mut [u8]) {
+				let __hdr = unsafe { &mut *(__data.as_mut_ptr() as *mut #header_ty) };
+				#( #init_inline_writes )*
+			}
+		}
+	};
+
+	let inherent = if schema.no_inherent {
+		TokenStream::new()
+	} else {
+		quote! {
+			impl #impl_generics #struct_name #ty_generics #where_clause_with_bounds {
+				pub const HEADER_SIZE: usize =
+					<Self as pinapod::PinaPodCompact>::HEADER_SIZE;
+				pub const MIN_SIZE: usize =
+					<Self as pinapod::PinaPodCompact>::MIN_SIZE;
+				pub const MAX_SIZE: usize =
+					<Self as pinapod::PinaPodCompact>::MAX_SIZE;
+				pub const TAIL_ALIGNMENT: usize =
+					<Self as pinapod::PinaPodCompact>::TAIL_ALIGNMENT;
+
+				#[inline]
+				pub fn read_prefix<#call_lifetime>(
+					data: &#call_lifetime [u8],
+				) -> Result<#ref_call_ty, pinapod::PinaPodError> {
+					<#ref_call_ty>::new(data)
+				}
+
+				#[inline]
+				pub fn updated_len(
+					data: &[u8],
+					patch: &#patch_elided_ty,
+				) -> Result<usize, pinapod::PinaPodError> {
+					patch.updated_len(data)
+				}
+
+				#[inline]
+				pub fn update<#call_lifetime>(
+					data: &#call_lifetime mut [u8],
+					patch: &#call_lifetime #patch_call_ty,
+				) -> Result<usize, pinapod::PinaPodError> {
+					patch.update(data)
+				}
+
+				#[inline]
+				pub fn initialize<#call_lifetime>(
+					data: &#call_lifetime mut [u8],
+					patch: &#call_lifetime #patch_call_ty,
+				) -> Result<usize, pinapod::PinaPodError> {
+					patch.initialize(data)
+				}
+			}
+		}
+	};
+
+	quote! {
+		pub struct #patch_name #patch_generics #patch_where_clause_with_bounds {
+			#( #fields, )*
+			__pinapod_lifetime: ::core::marker::PhantomData<&#patch_lifetime ()>,
+			#marker_field
+		}
+
+		trait __PinaPodPatchInternal {
+			fn validate_inline(&self) -> Result<(), pinapod::PinaPodError>;
+			fn write_inline(&self, data: &mut [u8]);
+			fn tail_edits(&self) -> [pinapod::descriptor::TailEdit<'_>; #tail_count];
+			fn preflight_lens(&self, data: &[u8]) -> Result<(usize, usize), pinapod::PinaPodError>;
+		}
+
+		impl #patch_impl_generics __PinaPodPatchInternal for #patch_name #patch_ty_generics #patch_where_clause_with_bounds {
+			#validate_inline_method
+			#write_inline_method
+
+			#[inline(always)]
+			fn tail_edits(&self) -> [pinapod::descriptor::TailEdit<'_>; #tail_count] {
+				[ #( #tail_edit_exprs, )* ]
+			}
+
+			#[inline]
+			fn preflight_lens(&self, data: &[u8]) -> Result<(usize, usize), pinapod::PinaPodError> {
+				#desc_binding
+				<Self as __PinaPodPatchInternal>::validate_inline(self)?;
+				let __edits = <Self as __PinaPodPatchInternal>::tail_edits(self);
+				pinapod::descriptor::preflight_lens(__pinapod_desc, data, &__edits, None)
+			}
+		}
+
+		impl #patch_impl_generics #patch_name #patch_ty_generics #patch_where_clause_with_bounds {
+			/// An empty patch; every field stays at its stored value.
+			#[inline(always)]
+			pub fn new() -> Self {
+				Self {
+					#( #field_inits, )*
+					__pinapod_lifetime: ::core::marker::PhantomData,
+					#marker_init
+				}
+			}
+
+			#( #builders )*
+
+			/// The allocation size applying this patch would produce, without
+			/// changing `data`.
+			#[inline]
+			pub fn updated_len(&self, data: &[u8]) -> Result<usize, pinapod::PinaPodError> {
+				<Self as __PinaPodPatchInternal>::preflight_lens(self, data)
+					.map(|(_, updated_len)| updated_len)
+			}
+
+			/// Apply the patch in place when `data` is large enough, or return
+			/// `Ok(Err(required_len))` without mutating `data` when `data` must
+			/// grow first.
+			#[inline]
+			pub fn try_update_or_len(
+				&self,
+				data: &mut [u8],
+			) -> Result<Result<usize, usize>, pinapod::PinaPodError> {
+				#desc_binding
+				<Self as __PinaPodPatchInternal>::validate_inline(self)?;
+				let __edits = <Self as __PinaPodPatchInternal>::tail_edits(self);
+				let mut __plans = [pinapod::descriptor::TailPlan::default(); #tail_count];
+				let __result = pinapod::descriptor::try_update_or_len(
+					__pinapod_desc,
+					data,
+					&__edits,
+					&mut __plans,
+					None,
+					None,
+				)?;
+
+				if __result.is_ok() {
+					<Self as __PinaPodPatchInternal>::write_inline(self, data);
+				}
+
+				Ok(__result)
+			}
+
+			/// Apply the patch in place and return the new encoded length.
+			#[inline]
+			pub fn update(&self, data: &mut [u8]) -> Result<usize, pinapod::PinaPodError> {
+				match self.try_update_or_len(data)? {
+					Ok(encoded_len) => Ok(encoded_len),
+					Err(_) => Err(pinapod::PinaPodError::BufferTooSmall),
+				}
+			}
+
+			/// Write the patch into an already-zeroed allocation and return the
+			/// encoded length. A failure leaves the destination zeroed rather
+			/// than partially patched.
+			#[inline]
+			pub fn initialize_zeroed(
+				&self,
+				data: &mut [u8],
+			) -> Result<usize, pinapod::PinaPodError> {
+				#desc_binding
+				if let Err(__error) =
+					pinapod::descriptor::validate_storage_len(__pinapod_desc, data.len())
+				{
+					data.fill(0);
+					return Err(__error);
+				}
+
+				if let Err(__error) = <Self as __PinaPodPatchInternal>::validate_inline(self) {
+					data.fill(0);
+					return Err(__error);
+				}
+
+				<Self as __PinaPodPatchInternal>::write_inline(self, data);
+				let __edits = <Self as __PinaPodPatchInternal>::tail_edits(self);
+				pinapod::descriptor::initialize_zeroed(__pinapod_desc, data, &__edits, None, None)
+			}
+
+			/// Write the patch into a fresh or zeroed allocation and return the
+			/// encoded length. A failure leaves the destination zeroed rather
+			/// than partially patched.
+			#[inline]
+			pub fn initialize(&self, data: &mut [u8]) -> Result<usize, pinapod::PinaPodError> {
+				data.fill(0);
+				self.initialize_zeroed(data)
+			}
+		}
+
+		impl #patch_impl_generics
+			pinapod::PinaPodPatch<#struct_name #ty_generics>
+			for #patch_name #patch_ty_generics
+			#patch_where_clause_with_bounds
+		{
+			#[inline]
+			fn updated_len(&self, data: &[u8]) -> Result<usize, pinapod::PinaPodError> {
+				<#patch_name #patch_ty_generics>::updated_len(self, data)
+			}
+
+			#[inline]
+			fn update(&self, data: &mut [u8]) -> Result<usize, pinapod::PinaPodError> {
+				<#patch_name #patch_ty_generics>::update(self, data)
+			}
+
+			#[inline]
+			fn initialize(&self, data: &mut [u8]) -> Result<usize, pinapod::PinaPodError> {
+				<#patch_name #patch_ty_generics>::initialize(self, data)
+			}
+
+			#[inline]
+			fn try_update_or_len(
+				&self,
+				data: &mut [u8],
+			) -> Result<Result<usize, usize>, pinapod::PinaPodError> {
+				<#patch_name #patch_ty_generics>::try_update_or_len(self, data)
+			}
+
+			#[inline]
+			fn initialize_zeroed(
+				&self,
+				data: &mut [u8],
+			) -> Result<usize, pinapod::PinaPodError> {
+				<#patch_name #patch_ty_generics>::initialize_zeroed(self, data)
+			}
+		}
+
+		#inherent
+	}
+}
+
+fn generate_descriptor_diagnose(
+	schema: &Schema,
+	header_ty: &TokenStream,
+	desc_binding: &TokenStream,
+) -> TokenStream {
+	let struct_name = &schema.name;
+	let (impl_generics, ty_generics, where_clause) = schema.generics.split_for_impl();
+	let bounds = compact_bounds(schema);
+	let where_clause_with_bounds = where_clause_with_bounds(where_clause, bounds.iter());
+	let struct_name_literal = struct_name.to_string();
+
+	let inline_probes: Vec<TokenStream> = schema
+		.inline_fields()
+		.map(|f| {
+			let name = &f.name;
+			let name_literal = name.to_string();
+			let pod_ty = map_to_pod_type(&f.ty);
+			quote! {
+				<#pod_ty as pinapod::ZcValidate>::validate_ref(&__hdr.#name)
+					.map_err(|error| pinapod::Diagnostic::new(#name_literal, error))?;
+			}
+		})
+		.collect();
+
+	let tail_name_literals: Vec<String> =
+		schema.tail_fields().map(|f| f.name.to_string()).collect();
+
+	let diagnose_header_binding = if inline_probes.is_empty() {
+		quote! {
+			let __diagnose_header: Option<pinapod::descriptor::DiagnoseHeaderFn<'_>> = None;
+		}
+	} else {
+		quote! {
+			let __diagnose_header_fn = |__hdr_bytes: &[u8]| -> Result<(), pinapod::Diagnostic> {
+				let __hdr: &#header_ty = unsafe { &*(__hdr_bytes.as_ptr() as *const #header_ty) };
+				#( #inline_probes )*
+				Ok(())
+			};
+			let __diagnose_header: Option<pinapod::descriptor::DiagnoseHeaderFn<'_>> =
+				if <#header_ty as pinapod::ZcValidate>::TRIVIALLY_VALID {
+					None
+				} else {
+					Some(&__diagnose_header_fn)
+				};
+		}
+	};
+
+	quote! {
+		impl #impl_generics #struct_name #ty_generics #where_clause_with_bounds {
+			/// Validate and attribute: names the first field a reader would
+			/// reject, over the same acceptance contract as
+			/// [`PinaPodCompact::validate`](pinapod::PinaPodCompact::validate).
+			pub fn diagnose(data: &[u8]) -> Result<(), pinapod::Diagnostic> {
+				#desc_binding
+				const __TAIL_NAMES: &[&str] = &[ #( #tail_name_literals, )* ];
+				#diagnose_header_binding
+				pinapod::descriptor::diagnose(
+					__pinapod_desc,
+					#struct_name_literal,
+					__TAIL_NAMES,
+					__diagnose_header,
+					data,
+				)
+			}
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -3826,7 +5047,7 @@ mod tests {
 		};
 		let schema = Schema::parse(&input).unwrap();
 
-		let generated = generate(&schema).to_string();
+		let generated = generate_specialized(&schema).to_string();
 
 		assert!(
 			!generated.contains("debug_assert_eq ! (encoded_len , expected_len)"),
@@ -3858,7 +5079,7 @@ mod tests {
 			}
 		};
 		let schema = Schema::parse(&input).unwrap();
-		let generated = generate(&schema).to_string();
+		let generated = generate_specialized(&schema).to_string();
 
 		let layout_start = generated
 			.find("fn validate_layout")
@@ -3923,7 +5144,7 @@ mod tests {
 			}
 		};
 		let schema = Schema::parse(&input).unwrap();
-		let generated = generate(&schema).to_string();
+		let generated = generate_specialized(&schema).to_string();
 
 		assert!(generated.contains("fn preflight_lens"));
 		assert!(generated.contains("__pinapod_decode_prefix"));
@@ -3942,7 +5163,7 @@ mod tests {
 			}
 		};
 		let header_schema = Schema::parse(&header_only).unwrap();
-		let header_generated = generate(&header_schema).to_string();
+		let header_generated = generate_specialized(&header_schema).to_string();
 		assert!(!header_generated.contains("__pinapod_write_offset"));
 
 		let colliding_tail: syn::DeriveInput = syn::parse_quote! {
@@ -3952,7 +5173,103 @@ mod tests {
 			}
 		};
 		let tail_schema = Schema::parse(&colliding_tail).unwrap();
-		let tail_generated = generate(&tail_schema).to_string();
+		let tail_generated = generate_specialized(&tail_schema).to_string();
 		assert!(tail_generated.contains("__pinapod_write_offset_1"));
+	}
+
+	#[test]
+	fn generate_dispatches_codec_overrides_without_emitting_consumer_cfgs() {
+		let inline_input: syn::DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "inline")]
+			struct InlineForced {
+				revision: u64,
+				label: pinapod::String<16>,
+			}
+		};
+		let table_input: syn::DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "table")]
+			struct TableForced {
+				revision: u64,
+				label: pinapod::String<16>,
+			}
+		};
+		let default_input: syn::DeriveInput = syn::parse_quote! {
+			#[pinapod(compact)]
+			struct DefaultCodec {
+				revision: u64,
+				label: pinapod::String<16>,
+			}
+		};
+
+		let inline_out = generate(&Schema::parse(&inline_input).unwrap()).to_string();
+		let table_out = generate(&Schema::parse(&table_input).unwrap()).to_string();
+		let default_out = generate(&Schema::parse(&default_input).unwrap()).to_string();
+
+		assert!(!inline_out.contains("CompactSchemaDesc"));
+		assert!(!inline_out.contains("compact-descriptor"));
+		assert!(table_out.contains("const __DESC : pinapod :: descriptor :: CompactSchemaDesc"));
+		assert!(!table_out.contains("compact-descriptor"));
+		assert!(!default_out.contains("compact-descriptor"));
+		assert_eq!(
+			default_out.contains("CompactSchemaDesc"),
+			cfg!(feature = "compact-descriptor")
+		);
+	}
+
+	#[test]
+	fn generated_descriptor_covers_all_tail_kinds_skip_patch_no_inherent_and_generics() {
+		let concrete: syn::DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, codec = "table")]
+			struct RichTable {
+				flag: Option<u32>,
+				bytes: [u8; 4],
+				revision: u64,
+				label: pinapod::String<16>,
+				items: pinapod::Vec<u32, 8>,
+				opt_label: Option<pinapod::String<16>>,
+				opt_items: Option<pinapod::Vec<u32, 8>>,
+				#[pinapod(skip_patch)]
+				frozen: pinapod::String<8>,
+			}
+		};
+		let concrete_out = generate_descriptor(&Schema::parse(&concrete).unwrap()).to_string();
+
+		assert!(concrete_out.contains("const __DESC : pinapod :: descriptor :: CompactSchemaDesc"));
+		assert!(concrete_out.contains("offset_of !"));
+		assert!(concrete_out.contains("TailKind :: String"));
+		assert!(concrete_out.contains("TailKind :: Vec"));
+		assert!(concrete_out.contains("TailKind :: OptionString"));
+		assert!(concrete_out.contains("TailKind :: OptionVec"));
+		assert!(concrete_out.contains("descriptor :: validate_storage_len"));
+		assert!(concrete_out.contains("descriptor :: validate_layout"));
+		assert!(concrete_out.contains("descriptor :: validate_with_len"));
+		assert!(concrete_out.contains("descriptor :: preflight_lens"));
+		assert!(concrete_out.contains("descriptor :: try_update_or_len"));
+		assert!(concrete_out.contains("descriptor :: initialize_zeroed"));
+		assert!(concrete_out.contains("descriptor :: tail_range"));
+		assert!(concrete_out.contains("descriptor :: diagnose"));
+		assert!(concrete_out.contains("IntoPodOption"));
+		assert!(concrete_out.contains("IntoPodArray"));
+
+		// Generic struct with no inline fields and `no_inherent` builds the
+		// descriptor on the stack without `const __DESC` or inherent helpers.
+		let generic_no_inline: syn::DeriveInput = syn::parse_quote! {
+			#[pinapod(compact, no_inherent, codec = "table")]
+			struct GenericTails<T, const N: usize>
+			where
+				T: pinapod::ZcField,
+			{
+				items: pinapod::Vec<T, N>,
+			}
+		};
+		let generic_out =
+			generate_descriptor(&Schema::parse(&generic_no_inline).unwrap()).to_string();
+		assert!(!generic_out.contains("const __DESC"));
+		assert!(
+			generic_out.contains(
+				"let __pinapod_tails : [pinapod :: descriptor :: CompactTailDesc ; 1usize]"
+			)
+		);
+		assert!(!generic_out.contains("pub fn read_prefix"));
 	}
 }
