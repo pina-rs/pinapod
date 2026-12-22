@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.14](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.14) (2026-12-22)
+
+Grouped release for `pinapod-workspace`.
+
+### Fixes
+
+#### Optimize SBF UTF-8 validation and compact patch codegen
+
+_Packages:_ 🟢 _pinapod_, 🟢 _pinapod-derive_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #86](https://github.com/pina-rs/pinapod/pull/86)
+
+- Replace `validate_utf8_rfc3629` with a zero-`unsafe`, zero-`.rodata` 8-byte SWAR ASCII loop and 12-bit nibble-mask RFC 3629 state machine, and route `validate_from_utf8_max` directly to it on `solana`/`bpf` targets while preserving the host SWAR fast paths.
+- Delegate `copy_nonoverlapping_fast` directly to `core::ptr::copy_nonoverlapping` (`sol_memcpy_`) on `solana`/`bpf` targets to eliminate per-call-site branch expansion and stack spills in program `.text` while keeping host short-copy specialization intact.
+- Remove redundant checked additions in `MAX_SIZE`-bounded compact patch length sums, compute `Vec` byte lengths directly during commit to avoid register spills, and drop the redundant second `validate_storage_len(expected_len)` check in `try_initialize`.
+
 ## [0.4.13](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.13) (2026-12-20)
 
 Grouped release for `pinapod-workspace`.
