@@ -170,9 +170,11 @@ impl ZcValidate for PodBool {
 }
 
 const HIGH_BITS_64: u64 = 0x8080_8080_8080_8080;
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 const HIGH_BITS_32: u32 = 0x8080_8080;
 
 /// Fast branch-minimal SWAR ASCII check for slices shorter than 8 bytes.
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 #[inline(always)]
 fn is_ascii_fast_lt_8(bytes: &[u8]) -> bool {
 	if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
@@ -189,12 +191,14 @@ fn is_ascii_fast_lt_8(bytes: &[u8]) -> bool {
 	(acc & 0x80) == 0
 }
 
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 #[inline(always)]
 fn chunk16_or(chunk: &[u8; 16]) -> u64 {
 	let (chunks, _) = chunk.as_chunks::<8>();
 	u64::from_ne_bytes(chunks[0]) | u64::from_ne_bytes(chunks[1])
 }
 
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 #[inline(always)]
 fn chunk32_or(chunk: &[u8; 32]) -> u64 {
 	let (chunks, _) = chunk.as_chunks::<8>();
@@ -204,6 +208,7 @@ fn chunk32_or(chunk: &[u8; 32]) -> u64 {
 		| u64::from_ne_bytes(chunks[3])
 }
 
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 #[inline(never)]
 fn is_ascii_fast_long(bytes: &[u8]) -> bool {
 	let mut acc = 0u64;
@@ -228,6 +233,7 @@ fn is_ascii_fast_long(bytes: &[u8]) -> bool {
 /// overlapping `u64` chunks for `len <= 64` and gating wider tiers on `MAX` prevents
 /// LLVM from emitting loop/vectorization prologues for small bounded strings while
 /// remaining exact even if a caller passes a slice longer than `MAX`.
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 #[inline(always)]
 fn is_ascii_fast_max<const MAX: usize>(bytes: &[u8]) -> bool {
 	let (Some(first8), Some(last8)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) else {
@@ -271,14 +277,11 @@ fn is_ascii_fast_max<const MAX: usize>(bytes: &[u8]) -> bool {
 	is_ascii_fast_long(bytes)
 }
 
-#[inline(always)]
-const fn is_utf8_cont(byte: u8) -> bool {
-	(byte & 0xC0) == 0x80
-}
-
 /// Exact, allocation-free, zero-`unsafe` RFC 3629 UTF-8 validator.
 ///
-/// Matches [`core::str::from_utf8`] on every byte sequence:
+/// Uses an 8-byte SWAR ASCII fast loop followed by a zero-`.rodata` 12-bit
+/// nibble-mask state machine so SBF/BPF builds stay compact while matching
+/// [`core::str::from_utf8`] on every byte sequence:
 /// - `0x00..=0x7F`: 1-byte ASCII
 /// - `0xC2..=0xDF`, `0x80..=0xBF`: 2-byte (`U+0080..=U+07FF`, rejects overlong `0xC0..=0xC1`)
 /// - `0xE0`, `0xA0..=0xBF`, `0x80..=0xBF`: 3-byte (`U+0800..=U+0FFF`, rejects overlong)
@@ -288,75 +291,57 @@ const fn is_utf8_cont(byte: u8) -> bool {
 /// - `0xF1..=0xF3`, `0x80..=0xBF`, `0x80..=0xBF`, `0x80..=0xBF`: 4-byte
 /// - `0xF4`, `0x80..=0x8F`, `0x80..=0xBF`, `0x80..=0xBF`: 4-byte (rejects `> U+10FFFF`)
 #[inline(never)]
-pub(crate) fn validate_utf8_rfc3629(bytes: &[u8]) -> Result<(), PinaPodError> {
-	let mut i = 0;
+pub(crate) fn validate_utf8_rfc3629(mut rest: &[u8]) -> Result<(), PinaPodError> {
+	// 4-bit allowed-continuation-nibble masks (bits 0..=3 correspond to
+	// high nibbles `0x8..=0xB`, i.e. `0x80..=0xBF`), packed LSB-first:
+	//   `0xE0..=0xEF`: E0 => 0xC (`A0..BF`), ED => 0x3 (`80..9F`), others => 0xF (`80..BF`).
+	//   `0xF0..=0xF4`: F0 => 0xE (`90..BF`), F4 => 0x1 (`80..8F`), F1..F3 => 0xF (`80..BF`).
+	const LEAD_E: u64 = 0xFF3F_FFFF_FFFF_FFFC;
+	const LEAD_F: u64 = 0x0001_FFFE;
 
-	while let Some(chunk) = bytes.get(i..).and_then(<[u8]>::first_chunk::<8>) {
+	while let Some(chunk) = rest.first_chunk::<8>() {
 		if (u64::from_ne_bytes(*chunk) & HIGH_BITS_64) != 0 {
 			break;
 		}
 
-		i += 8;
+		rest = &rest[8..];
 	}
 
-	while i < bytes.len() {
-		let b0 = bytes[i];
-		i += 1;
-
-		if b0 < 0x80 {
-			continue;
-		}
-
-		if !(0xC2..=0xF4).contains(&b0) {
-			return Err(PinaPodError::InvalidUtf8);
-		}
-
-		let (lo, hi, extra): (u8, u8, usize) = if b0 < 0xE0 {
-			(0x80, 0xBF, 0)
-		} else if b0 < 0xF0 {
-			let (lo, hi) = match b0 {
-				0xE0 => (0xA0, 0xBF),
-				0xED => (0x80, 0x9F),
-				_ => (0x80, 0xBF),
-			};
-			(lo, hi, 1)
-		} else {
-			let (lo, hi) = match b0 {
-				0xF0 => (0x90, 0xBF),
-				0xF4 => (0x80, 0x8F),
-				_ => (0x80, 0xBF),
-			};
-			(lo, hi, 2)
-		};
-
-		let Some(&b1) = bytes.get(i) else {
-			return Err(PinaPodError::InvalidUtf8);
-		};
-
-		if b1 < lo || b1 > hi {
-			return Err(PinaPodError::InvalidUtf8);
-		}
-
-		i += 1;
-
-		let mut remaining = extra;
-		while remaining > 0 {
-			let Some(&cont) = bytes.get(i) else {
-				return Err(PinaPodError::InvalidUtf8);
-			};
-
-			if !is_utf8_cont(cont) {
-				return Err(PinaPodError::InvalidUtf8);
+	// Each pending continuation byte occupies 4 bits in `state` (at most 3
+	// bytes = 12 bits). The low 4 bits hold the valid `0x8..=0xB` nibble mask
+	// for the next byte; `state >>= 4` advances to the following continuation.
+	let mut state: usize = 0;
+	for &byte in rest {
+		let b = usize::from(byte);
+		if state != 0 {
+			let nibble = (b >> 4).wrapping_sub(8);
+			if nibble >= 4 || ((state >> nibble) & 1) == 0 {
+				break;
 			}
-
-			i += 1;
-			remaining -= 1;
+			state >>= 4;
+		} else if b >= 0x80 {
+			if b.wrapping_sub(0xC2) > 0x32 {
+				state = 1;
+				break;
+			}
+			state = if b < 0xE0 {
+				0x00F
+			} else {
+				let table = if b < 0xF0 { LEAD_E } else { LEAD_F };
+				let hi = 0x0F0 | ((b & 0x10) * 0xF0);
+				hi | (((table >> ((b & 0xF) << 2)) as usize) & 0xF)
+			};
 		}
+	}
+
+	if state != 0 {
+		return Err(PinaPodError::InvalidUtf8);
 	}
 
 	Ok(())
 }
 
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 #[cold]
 #[inline(never)]
 fn validate_from_utf8_slow(bytes: &[u8]) -> Result<(), PinaPodError> {
@@ -376,16 +361,25 @@ fn validate_from_utf8_slow(bytes: &[u8]) -> Result<(), PinaPodError> {
 }
 
 /// Validate that `bytes` is valid UTF-8, taking an inline ASCII fast path
-/// specialized for a declared maximum byte length `MAX` and falling back to
-/// full UTF-8 validation for multi-byte sequences.
+/// specialized for a declared maximum byte length `MAX` on host targets and
+/// calling the shared compact RFC 3629 validator (with an 8-byte SWAR ASCII
+/// fast loop) on Solana SBF/BPF targets to keep program `.text` small.
 #[doc(hidden)]
 #[inline(always)]
 pub fn validate_from_utf8_max<const MAX: usize>(bytes: &[u8]) -> Result<(), PinaPodError> {
-	if is_ascii_fast_max::<MAX>(bytes) {
-		return Ok(());
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		validate_utf8_rfc3629(bytes)
 	}
 
-	validate_from_utf8_slow(bytes)
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		if is_ascii_fast_max::<MAX>(bytes) {
+			return Ok(());
+		}
+
+		validate_from_utf8_slow(bytes)
+	}
 }
 
 /// Validate that `bytes` is valid UTF-8, taking an inline ASCII fast path and
@@ -417,8 +411,10 @@ pub fn str_from_utf8(bytes: &[u8]) -> Result<&str, PinaPodError> {
 }
 
 /// Copy `len` non-overlapping bytes from `src` to `dst`, handling copies up to
-/// 16 bytes inline with unaligned fixed-width loads and stores to avoid `memcpy`
-/// / `sol_memcpy_` call overhead on both host CPUs and Solana SBF.
+/// 16 bytes inline with unaligned fixed-width loads and stores on host CPUs to
+/// avoid `memcpy` call overhead while delegating directly to
+/// [`core::ptr::copy_nonoverlapping`] (`sol_memcpy_`) on Solana SBF/BPF targets
+/// to avoid per-call-site branch expansion in program `.text`.
 ///
 /// # Safety
 ///
@@ -428,70 +424,81 @@ pub fn str_from_utf8(bytes: &[u8]) -> Result<&str, PinaPodError> {
 #[doc(hidden)]
 #[inline(always)]
 pub unsafe fn copy_nonoverlapping_fast(src: *const u8, dst: *mut u8, len: usize) {
-	if len == 0 {
-		return;
-	}
-
-	if len <= 16 {
-		if len >= 8 {
-			// SAFETY: `8 <= len <= 16`, so `[0..8]` and `[len-8..len]` cover
-			// `[0..len]` strictly within both buffers, and `src`/`dst` do not overlap.
-			// `[MaybeUninit<u8>; 8]` has alignment 1 and preserves uninitialized bytes.
-			unsafe {
-				let first = src.cast::<[core::mem::MaybeUninit<u8>; 8]>().read();
-				let last = src
-					.add(len - 8)
-					.cast::<[core::mem::MaybeUninit<u8>; 8]>()
-					.read();
-				dst.cast::<[core::mem::MaybeUninit<u8>; 8]>().write(first);
-				dst.add(len - 8)
-					.cast::<[core::mem::MaybeUninit<u8>; 8]>()
-					.write(last);
-			}
-			return;
-		}
-
-		if len >= 4 {
-			// SAFETY: `4 <= len < 8`, so `[0..4]` and `[len-4..len]` cover `[0..len]`.
-			// `[MaybeUninit<u8>; 4]` has alignment 1 and preserves uninitialized bytes.
-			unsafe {
-				let first = src.cast::<[core::mem::MaybeUninit<u8>; 4]>().read();
-				let last = src
-					.add(len - 4)
-					.cast::<[core::mem::MaybeUninit<u8>; 4]>()
-					.read();
-				dst.cast::<[core::mem::MaybeUninit<u8>; 4]>().write(first);
-				dst.add(len - 4)
-					.cast::<[core::mem::MaybeUninit<u8>; 4]>()
-					.write(last);
-			}
-			return;
-		}
-
-		// SAFETY: `1 <= len <= 3`, so offsets `0`, `len >> 1`, and `len - 1`
-		// are all `< len` and cover every byte in `[0..len]`.
-		// `MaybeUninit<u8>` preserves uninitialized bytes.
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		// SAFETY: Caller upholds `core::ptr::copy_nonoverlapping` preconditions.
 		unsafe {
-			let first = src.cast::<core::mem::MaybeUninit<u8>>().read();
-			let mid = src
-				.add(len >> 1)
-				.cast::<core::mem::MaybeUninit<u8>>()
-				.read();
-			let last = src.add(len - 1).cast::<core::mem::MaybeUninit<u8>>().read();
-			dst.cast::<core::mem::MaybeUninit<u8>>().write(first);
-			dst.add(len >> 1)
-				.cast::<core::mem::MaybeUninit<u8>>()
-				.write(mid);
-			dst.add(len - 1)
-				.cast::<core::mem::MaybeUninit<u8>>()
-				.write(last);
+			core::ptr::copy_nonoverlapping(src, dst, len);
 		}
-		return;
 	}
 
-	// SAFETY: Caller upholds `core::ptr::copy_nonoverlapping` preconditions.
-	unsafe {
-		core::ptr::copy_nonoverlapping(src, dst, len);
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		if len == 0 {
+			return;
+		}
+
+		if len <= 16 {
+			if len >= 8 {
+				// SAFETY: `8 <= len <= 16`, so `[0..8]` and `[len-8..len]` cover
+				// `[0..len]` strictly within both buffers, and `src`/`dst` do not overlap.
+				// `[MaybeUninit<u8>; 8]` has alignment 1 and preserves uninitialized bytes.
+				unsafe {
+					let first = src.cast::<[core::mem::MaybeUninit<u8>; 8]>().read();
+					let last = src
+						.add(len - 8)
+						.cast::<[core::mem::MaybeUninit<u8>; 8]>()
+						.read();
+					dst.cast::<[core::mem::MaybeUninit<u8>; 8]>().write(first);
+					dst.add(len - 8)
+						.cast::<[core::mem::MaybeUninit<u8>; 8]>()
+						.write(last);
+				}
+				return;
+			}
+
+			if len >= 4 {
+				// SAFETY: `4 <= len < 8`, so `[0..4]` and `[len-4..len]` cover `[0..len]`.
+				// `[MaybeUninit<u8>; 4]` has alignment 1 and preserves uninitialized bytes.
+				unsafe {
+					let first = src.cast::<[core::mem::MaybeUninit<u8>; 4]>().read();
+					let last = src
+						.add(len - 4)
+						.cast::<[core::mem::MaybeUninit<u8>; 4]>()
+						.read();
+					dst.cast::<[core::mem::MaybeUninit<u8>; 4]>().write(first);
+					dst.add(len - 4)
+						.cast::<[core::mem::MaybeUninit<u8>; 4]>()
+						.write(last);
+				}
+				return;
+			}
+
+			// SAFETY: `1 <= len <= 3`, so offsets `0`, `len >> 1`, and `len - 1`
+			// are all `< len` and cover every byte in `[0..len]`.
+			// `MaybeUninit<u8>` preserves uninitialized bytes.
+			unsafe {
+				let first = src.cast::<core::mem::MaybeUninit<u8>>().read();
+				let mid = src
+					.add(len >> 1)
+					.cast::<core::mem::MaybeUninit<u8>>()
+					.read();
+				let last = src.add(len - 1).cast::<core::mem::MaybeUninit<u8>>().read();
+				dst.cast::<core::mem::MaybeUninit<u8>>().write(first);
+				dst.add(len >> 1)
+					.cast::<core::mem::MaybeUninit<u8>>()
+					.write(mid);
+				dst.add(len - 1)
+					.cast::<core::mem::MaybeUninit<u8>>()
+					.write(last);
+			}
+			return;
+		}
+
+		// SAFETY: Caller upholds `core::ptr::copy_nonoverlapping` preconditions.
+		unsafe {
+			core::ptr::copy_nonoverlapping(src, dst, len);
+		}
 	}
 }
 
@@ -1619,9 +1626,13 @@ mod tests {
 
 	#[test]
 	fn utf8_rfc3629_matches_core_for_mixed_multibyte_and_ascii_sequences() {
-		// Valid mixed ASCII + 2/3/4-byte scalar values at boundary code points.
+		// Valid mixed ASCII + 2/3/4-byte scalar values at boundary code points
+		// and pure-ASCII buffers spanning multiple 8-byte SWAR chunks.
 		let valid_cases: &[&str] = &[
 			"hello",
+			"01234567",
+			"0123456789abcdef",
+			"0123456789abcdef0123456789",
 			"\u{007F}\u{0080}\u{07FF}\u{0800}\u{D7FF}\u{E000}\u{FFFF}\u{10000}\u{10FFFF}",
 			"prefix-café-日本語-🦀-suffix-with-long-ascii-tail-0123456789abcdef",
 		];
@@ -1647,6 +1658,26 @@ mod tests {
 
 		for case in invalid_cases {
 			assert_utf8_matches_core(case);
+		}
+
+		// Exercise the 8-byte SWAR prefix loop exiting at every chunk alignment
+		// offset (0..=15) for valid multi-byte and invalid sequences.
+		let valid_suffix = "é日本語🦀tail".as_bytes();
+		for prefix_len in 0..=15 {
+			let mut buf = [b'a'; 40];
+			buf[prefix_len..prefix_len + valid_suffix.len()].copy_from_slice(valid_suffix);
+			assert_utf8_matches_core(&buf[..prefix_len + valid_suffix.len()]);
+
+			for bad in [
+				&b"\x80"[..],
+				&b"\xC0\xAF"[..],
+				&b"\xED\xA0\x80"[..],
+				&b"\xF4\x90\x80\x80"[..],
+			] {
+				let mut invalid = [b'a'; 24];
+				invalid[prefix_len..prefix_len + bad.len()].copy_from_slice(bad);
+				assert_utf8_matches_core(&invalid[..prefix_len + bad.len()]);
+			}
 		}
 	}
 
