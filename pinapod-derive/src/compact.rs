@@ -1781,12 +1781,12 @@ fn generate_patch(
 				let new_off = format_ident!("__new_off_{}", field.name);
 				let new_len = format_ident!("__new_len_{}", field.name);
 				updated_steps.push(quote! {
-					updated_len = __pinapod_checked_add(updated_len, #old_size)?;
+					updated_len += #old_size;
 				});
 				update_new_positions.push(quote! {
 					let #new_off: usize = expected_len;
 					let #new_len: usize = #old_size;
-					expected_len = __pinapod_checked_add(expected_len, #new_len)?;
+					expected_len += #new_len;
 				});
 				match tail.presence() {
 					TailPresence::Always => {
@@ -1896,7 +1896,7 @@ fn generate_patch(
 						Some(value) => value.len(),
 						None => #old_size,
 					};
-					updated_len = __pinapod_checked_add(updated_len, __field_len)?;
+					updated_len += __field_len;
 				});
 				update_new_positions.push(quote! {
 					let #new_off: usize = expected_len;
@@ -1904,7 +1904,7 @@ fn generate_patch(
 						Some(value) => value.len(),
 						None => #old_size,
 					};
-					expected_len = __pinapod_checked_add(expected_len, #new_len)?;
+					expected_len += #new_len;
 				});
 				update_phase_2.push(quote! {
 					if let Some(value) = self.#name {
@@ -1929,7 +1929,7 @@ fn generate_patch(
 				});
 				initial_steps.push(quote! {
 					if let Some(value) = self.#name {
-						initialized_len = __pinapod_checked_add(initialized_len, value.len())?;
+						initialized_len += value.len();
 					}
 				});
 				init_tail_header_writes.push(quote! {
@@ -1994,7 +1994,7 @@ fn generate_patch(
 						Some(value) => #new_byte_len,
 						None => #old_size,
 					};
-					updated_len = __pinapod_checked_add(updated_len, __field_len)?;
+					updated_len += __field_len;
 				});
 				update_new_positions.push(quote! {
 					let #new_off: usize = expected_len;
@@ -2002,16 +2002,17 @@ fn generate_patch(
 						Some(value) => #new_byte_len,
 						None => #old_size,
 					};
-					expected_len = __pinapod_checked_add(expected_len, #new_len)?;
+					expected_len += #new_len;
 				});
 				update_phase_2.push(quote! {
 					if let Some(value) = self.#name {
-						if #new_len > 0 {
+						let __byte_len = value.len() * core::mem::size_of::<#mapped_elem>();
+						if __byte_len > 0 {
 							unsafe {
 								pinapod::traits::copy_nonoverlapping_fast(
 									value.as_ptr() as *const u8,
 									__buf_ptr.add(#new_off),
-									#new_len,
+									__byte_len,
 								);
 							}
 						}
@@ -2027,7 +2028,7 @@ fn generate_patch(
 				initial_steps.push(quote! {
 					if let Some(value) = self.#name {
 						let new_len = #new_byte_len;
-						initialized_len = __pinapod_checked_add(initialized_len, new_len)?;
+						initialized_len += new_len;
 					}
 				});
 				init_tail_header_writes.push(quote! {
@@ -2088,7 +2089,7 @@ fn generate_patch(
 						Some(None) => 0,
 						None => #old_size,
 					};
-					updated_len = __pinapod_checked_add(updated_len, __field_len)?;
+					updated_len += __field_len;
 				});
 				update_new_positions.push(quote! {
 					let #new_off: usize = expected_len;
@@ -2097,7 +2098,7 @@ fn generate_patch(
 						Some(None) => 0,
 						None => #old_size,
 					};
-					expected_len = __pinapod_checked_add(expected_len, #new_len)?;
+					expected_len += #new_len;
 				});
 				let update_write_pfx = write_ptr_prefix_stmt(
 					quote! { __buf_ptr },
@@ -2128,7 +2129,7 @@ fn generate_patch(
 				initial_steps.push(quote! {
 					if let Some(Some(value)) = self.#name {
 						let new_len = #init_some_len;
-						initialized_len = __pinapod_checked_add(initialized_len, new_len)?;
+						initialized_len += new_len;
 					}
 				});
 				init_tail_header_writes.push(quote! {
@@ -2206,7 +2207,7 @@ fn generate_patch(
 						Some(None) => 0,
 						None => #old_size,
 					};
-					updated_len = __pinapod_checked_add(updated_len, __field_len)?;
+					updated_len += __field_len;
 				});
 				update_new_positions.push(quote! {
 					let #new_off: usize = expected_len;
@@ -2215,7 +2216,7 @@ fn generate_patch(
 						Some(None) => 0,
 						None => #old_size,
 					};
-					expected_len = __pinapod_checked_add(expected_len, #new_len)?;
+					expected_len += #new_len;
 				});
 				let update_write_pfx = write_ptr_prefix_stmt(
 					quote! { __buf_ptr },
@@ -2226,7 +2227,7 @@ fn generate_patch(
 				update_phase_2.push(quote! {
 					if let Some(Some(value)) = self.#name {
 						let __count = value.len();
-						let __byte_len = #new_len - #pfx;
+						let __byte_len = __count * core::mem::size_of::<#mapped_elem>();
 						unsafe {
 							#update_write_pfx
 							if __byte_len > 0 {
@@ -2247,7 +2248,7 @@ fn generate_patch(
 				initial_steps.push(quote! {
 					if let Some(Some(value)) = self.#name {
 						let new_len = #init_some_len;
-						initialized_len = __pinapod_checked_add(initialized_len, new_len)?;
+						initialized_len += new_len;
 					}
 				});
 				init_tail_header_writes.push(quote! {
@@ -2461,6 +2462,7 @@ fn generate_patch(
 
 			#[inline]
 			fn initialized_len(&self) -> Result<usize, pinapod::PinaPodError> {
+				let _ = <#struct_name #ty_generics as pinapod::PinaPodCompact>::MAX_SIZE;
 				self.validate_inputs()?;
 				let mut initialized_len = core::mem::size_of::<#header_ty>();
 				#( #initial_steps )*
@@ -2557,10 +2559,6 @@ fn generate_patch(
 				if expected_len > data.len() {
 					return Err(pinapod::PinaPodError::BufferTooSmall);
 				}
-
-				<#struct_name #ty_generics as pinapod::PinaPodCompact>::validate_storage_len(
-					expected_len,
-				)?;
 
 				// Write inline fields, validate the completed header (catching
 				// any unset inline field whose zeroed state is invalid, such as
