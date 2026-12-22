@@ -1,0 +1,224 @@
+{
+  "schema_version": "0.12",
+  "kind": "monochange.releaseRecord",
+  "created_at": "2026-12-22T00:42:18Z",
+  "command": "release",
+  "version": "0.4.14",
+  "versions": {
+    "pinapod-workspace": "0.4.14"
+  },
+  "release_targets": [
+    {
+      "id": "pinapod-workspace",
+      "kind": "group",
+      "version": "0.4.14",
+      "version_format": "pinapod/v{{ version }}",
+      "tag": true,
+      "release": true,
+      "tag_name": "pinapod/v0.4.14",
+      "rendered_title": "v0.4.14 (2026-12-22)",
+      "rendered_changelog_title": "[0.4.14](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.14) (2026-12-22)",
+      "members": [
+        "pinapod",
+        "pinapod-derive"
+      ]
+    }
+  ],
+  "released_packages": [
+    "pinapod",
+    "pinapod-derive"
+  ],
+  "changed_files": [
+    "CHANGELOG.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "fuzz/Cargo.lock",
+    "pinapod/Cargo.toml",
+    "pinapod/tests/fixed_reexport/Cargo.lock",
+    "pinapod/tests/renamed_dependency/Cargo.lock",
+    "pinapod-derive/Cargo.toml"
+  ],
+  "package_publications": [
+    {
+      "package": "pinapod",
+      "ecosystem": "cargo",
+      "registry": "crates_io",
+      "version": "0.4.14",
+      "mode": "builtin",
+      "trusted_publishing": {
+        "enabled": true,
+        "mode": "required",
+        "repository": "pina-rs/pinapod",
+        "workflow": "publish.yml",
+        "environment": "publisher"
+      }
+    },
+    {
+      "package": "pinapod-derive",
+      "ecosystem": "cargo",
+      "registry": "crates_io",
+      "version": "0.4.14",
+      "mode": "builtin",
+      "trusted_publishing": {
+        "enabled": true,
+        "mode": "required",
+        "repository": "pina-rs/pinapod",
+        "workflow": "publish.yml",
+        "environment": "publisher"
+      }
+    }
+  ],
+  "updated_changelogs": [
+    "CHANGELOG.md"
+  ],
+  "deleted_changesets": [
+    ".changeset/optimize-sbf-utf8-and-compact-codegen.md"
+  ],
+  "changesets": [
+    {
+      "path": ".changeset/optimize-sbf-utf8-and-compact-codegen.md",
+      "summary": "Optimize SBF UTF-8 validation and compact patch codegen",
+      "details": "- Replace `validate_utf8_rfc3629` with a zero-`unsafe`, zero-`.rodata` 8-byte SWAR ASCII loop and 12-bit nibble-mask RFC 3629 state machine, and route `validate_from_utf8_max` directly to it on `solana`/`bpf` targets while preserving the host SWAR fast paths.\n- Delegate `copy_nonoverlapping_fast` directly to `core::ptr::copy_nonoverlapping` (`sol_memcpy_`) on `solana`/`bpf` targets to eliminate per-call-site branch expansion and stack spills in program `.text` while keeping host short-copy specialization intact.\n- Remove redundant checked additions in `MAX_SIZE`-bounded compact patch length sums, compute `Vec` byte lengths directly during commit to avoid register spills, and drop the redundant second `validate_storage_len(expected_len)` check in `try_initialize`.",
+      "targets": [
+        {
+          "id": "pinapod",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "fix"
+        },
+        {
+          "id": "pinapod-derive",
+          "kind": "package",
+          "bump": "patch",
+          "origin": "direct-change",
+          "evidence_refs": [],
+          "change_type": "fix"
+        }
+      ],
+      "context": {
+        "provider": "github",
+        "host": "github.com",
+        "capabilities": {
+          "commit_web_urls": true,
+          "actor_profiles": true,
+          "review_request_lookup": true,
+          "related_issues": true,
+          "issue_comments": true
+        },
+        "introduced": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": "ifiokjr",
+            "display_name": "ifiokjr",
+            "url": "https://github.com/ifiokjr",
+            "source": "review_request_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "2518afacb674885837f6727424f10b55afe78e71",
+            "short_sha": "2518afa",
+            "url": "https://github.com/pina-rs/pinapod/commit/2518afacb674885837f6727424f10b55afe78e71",
+            "authored_at": "2026-12-22T00:40:14Z",
+            "committed_at": "2026-12-22T00:40:14Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": {
+            "provider": "github",
+            "host": "github.com",
+            "kind": "pull_request",
+            "id": "#86",
+            "title": "perf(sbf): optimize SBF UTF-8 validation and compact patch codegen",
+            "url": "https://github.com/pina-rs/pinapod/pull/86",
+            "author": {
+              "provider": "github",
+              "host": "github.com",
+              "id": null,
+              "login": "ifiokjr",
+              "display_name": "ifiokjr",
+              "url": "https://github.com/ifiokjr",
+              "source": "review_request_author"
+            }
+          }
+        },
+        "last_updated": {
+          "actor": {
+            "provider": "github",
+            "host": "github.com",
+            "id": null,
+            "login": "ifiokjr",
+            "display_name": "ifiokjr",
+            "url": "https://github.com/ifiokjr",
+            "source": "review_request_author"
+          },
+          "commit": {
+            "provider": "github",
+            "host": "github.com",
+            "sha": "2518afacb674885837f6727424f10b55afe78e71",
+            "short_sha": "2518afa",
+            "url": "https://github.com/pina-rs/pinapod/commit/2518afacb674885837f6727424f10b55afe78e71",
+            "authored_at": "2026-12-22T00:40:14Z",
+            "committed_at": "2026-12-22T00:40:14Z",
+            "author_name": "Ifiok Jr.",
+            "author_email": "1160934+ifiokjr@users.noreply.github.com"
+          },
+          "review_request": {
+            "provider": "github",
+            "host": "github.com",
+            "kind": "pull_request",
+            "id": "#86",
+            "title": "perf(sbf): optimize SBF UTF-8 validation and compact patch codegen",
+            "url": "https://github.com/pina-rs/pinapod/pull/86",
+            "author": {
+              "provider": "github",
+              "host": "github.com",
+              "id": null,
+              "login": "ifiokjr",
+              "display_name": "ifiokjr",
+              "url": "https://github.com/ifiokjr",
+              "source": "review_request_author"
+            }
+          }
+        },
+        "related_issues": []
+      }
+    }
+  ],
+  "changelogs": [
+    {
+      "owner_id": "pinapod-workspace",
+      "owner_kind": "group",
+      "output": "default",
+      "stream": "default",
+      "path": "CHANGELOG.md",
+      "format": "keep_a_changelog",
+      "notes": {
+        "title": "[0.4.14](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.14) (2026-12-22)",
+        "summary": [
+          "Grouped release for `pinapod-workspace`."
+        ],
+        "sections": [
+          {
+            "title": "Fixes",
+            "collapsed": false,
+            "entries": [
+              "#### Optimize SBF UTF-8 validation and compact patch codegen\n\n_Packages:_ 🟢 _pinapod_, 🟢 _pinapod-derive_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #86](https://github.com/pina-rs/pinapod/pull/86)\n\n- Replace `validate_utf8_rfc3629` with a zero-`unsafe`, zero-`.rodata` 8-byte SWAR ASCII loop and 12-bit nibble-mask RFC 3629 state machine, and route `validate_from_utf8_max` directly to it on `solana`/`bpf` targets while preserving the host SWAR fast paths.\n- Delegate `copy_nonoverlapping_fast` directly to `core::ptr::copy_nonoverlapping` (`sol_memcpy_`) on `solana`/`bpf` targets to eliminate per-call-site branch expansion and stack spills in program `.text` while keeping host short-copy specialization intact.\n- Remove redundant checked additions in `MAX_SIZE`-bounded compact patch length sums, compute `Vec` byte lengths directly during commit to avoid register spills, and drop the redundant second `validate_storage_len(expected_len)` check in `try_initialize`."
+            ]
+          }
+        ]
+      },
+      "rendered": "## [0.4.14](https://github.com/pina-rs/pinapod/releases/tag/pinapod/v0.4.14) (2026-12-22)\n\nGrouped release for `pinapod-workspace`.\n\n### Fixes\n\n#### Optimize SBF UTF-8 validation and compact patch codegen\n\n_Packages:_ 🟢 _pinapod_, 🟢 _pinapod-derive_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #86](https://github.com/pina-rs/pinapod/pull/86)\n\n- Replace `validate_utf8_rfc3629` with a zero-`unsafe`, zero-`.rodata` 8-byte SWAR ASCII loop and 12-bit nibble-mask RFC 3629 state machine, and route `validate_from_utf8_max` directly to it on `solana`/`bpf` targets while preserving the host SWAR fast paths.\n- Delegate `copy_nonoverlapping_fast` directly to `core::ptr::copy_nonoverlapping` (`sol_memcpy_`) on `solana`/`bpf` targets to eliminate per-call-site branch expansion and stack spills in program `.text` while keeping host short-copy specialization intact.\n- Remove redundant checked additions in `MAX_SIZE`-bounded compact patch length sums, compute `Vec` byte lengths directly during commit to avoid register spills, and drop the redundant second `validate_storage_len(expected_len)` check in `try_initialize`."
+    }
+  ],
+  "provider": {
+    "kind": "github",
+    "owner": "pina-rs",
+    "repo": "pinapod",
+    "host": null
+  }
+}
